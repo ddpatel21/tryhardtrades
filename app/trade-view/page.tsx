@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '@/lib/db';
 import { cloudDb } from '@/lib/cloudDb';
 import { syncLeaderTradeUpdates, deleteLeaderTradeCopies } from '@/lib/copier';
@@ -200,11 +200,34 @@ export default function TradeViewPage() {
     };
   }, []);
 
+  // Exclude archived accounts & groups across Trade View
+  const archivedGroupSet = useMemo(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? localStorage.getItem('tryhard_archived_groups') : null;
+      return raw ? new Set<string>(JSON.parse(raw)) : new Set<string>();
+    } catch {
+      return new Set<string>();
+    }
+  }, [accounts]);
+
+  const activeAccounts = useMemo(
+    () => accounts.filter(a => !a.isArchived && !a.is_archived && !archivedGroupSet.has(a.groupName)),
+    [accounts, archivedGroupSet]
+  );
+
+  const activeAccountNames = useMemo(() => new Set(activeAccounts.map(a => a.name)), [activeAccounts]);
+
   const scopedTrades = rawTrades.filter((trade) => {
+    if (trade.accountGroup && archivedGroupSet.has(trade.accountGroup)) return false;
+    if (trade.account && accounts.length > 0 && !activeAccountNames.has(trade.account)) {
+      const existsInDb = accounts.some(a => a.name === trade.account);
+      if (existsInDb) return false; // Account belongs to an archived group
+    }
+
     if (activeFilterSelection.type === 'account') {
       if (trade.account !== activeFilterSelection.name) return false;
     } else if (activeFilterSelection.type === 'group') {
-      const groupAccounts = accounts
+      const groupAccounts = activeAccounts
         .filter(a => a.groupName === activeFilterSelection.name)
         .map(a => a.name);
       if (!trade.account || !groupAccounts.includes(trade.account)) return false;
@@ -286,16 +309,16 @@ export default function TradeViewPage() {
     });
   }, [scopedTrades, isIndividualAccountView]);
 
-  const validAccountIds = new Set(accounts.map(a => String(a.id)));
+  const validAccountIds = new Set(activeAccounts.map(a => String(a.id)));
   const filteredAdjustments = adjustments
     .filter(adj => validAccountIds.has(String(adj.accountId)))
     .filter(adj => {
       if (activeFilterSelection.type === 'account') {
-        const selectedAccObj = accounts.find(a => a.name === activeFilterSelection.name);
+        const selectedAccObj = activeAccounts.find(a => a.name === activeFilterSelection.name);
         if (!selectedAccObj) return String(adj.accountId) === String(activeFilterSelection.name);
         return String(adj.accountId) === String(selectedAccObj.id);
       } else if (activeFilterSelection.type === 'group') {
-        const groupAccountIds = accounts
+        const groupAccountIds = activeAccounts
           .filter(a => a.groupName === activeFilterSelection.name)
           .map(a => String(a.id));
         return groupAccountIds.includes(String(adj.accountId));
@@ -403,7 +426,7 @@ export default function TradeViewPage() {
     const idsToUpdate = match?.allIds || [tradeId];
 
     if (field === 'account') {
-      const matchedAcc = accounts.find(a => a.name === finalVal);
+      const matchedAcc = activeAccounts.find(a => a.name === finalVal);
       for (const targetId of idsToUpdate) {
         await supabase.from('trades').update({ 
           account: finalVal || null,
@@ -1026,7 +1049,7 @@ export default function TradeViewPage() {
           </button>
           {contextSubAction === 'account' && (
             <div className="pl-4 pr-1 py-1 space-y-1 bg-slate-50 rounded-lg">
-              {accounts.map(a => (
+              {activeAccounts.map(a => (
                 <div 
                   key={a.id || a.name} 
                   onClick={async () => { 

@@ -26,7 +26,9 @@ import {
   AlertCircle, 
   RefreshCw, 
   Star, 
-  Lock 
+  Lock,
+  Archive,
+  ArchiveRestore
 } from 'lucide-react';
 import { cloudDb } from '@/lib/cloudDb';
 import { db, TradingAccount, TradeItem } from '@/lib/db';
@@ -53,29 +55,52 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [showArchivedSection, setShowArchivedSection] = useState(false);
+
+  const getLocalArchivedGroups = (): Set<string> => {
+    try {
+      const raw = localStorage.getItem('tryhard_archived_groups');
+      return raw ? new Set(JSON.parse(raw)) : new Set();
+    } catch {
+      return new Set();
+    }
+  };
+
+  const setLocalArchivedGroups = (groups: Set<string>) => {
+    try {
+      localStorage.setItem('tryhard_archived_groups', JSON.stringify(Array.from(groups)));
+    } catch {}
+  };
 
   // Load accounts directly from Supabase to prevent ghost/local account duplication
   const loadAccounts = async () => {
+    const localArchived = getLocalArchivedGroups();
+
     try {
       const { supabase } = await import('@/lib/supabase');
-      const { data, error } = await supabase
+      const { data } = await supabase
         .from('accounts')
         .select('*')
         .order('id', { ascending: true });
 
       if (data && data.length > 0) {
-        const remoteAccounts: TradingAccount[] = data.map(d => ({
-          id: d.id,
-          name: d.name,
-          groupName: d.group_name || d.groupName || 'Default Group',
-          type: d.type || 'Eval',
-          firm: d.firm || 'Lucid',
-          balance: Number(d.balance || 0),
-          profitTarget: Number(d.profit_target || d.profitTarget || 0),
-          maxDrawdown: Number(d.max_drawdown || d.maxDrawdown || 0),
-          inputType: d.input_type || d.inputType || 'Tradovate',
-          isLeader: Boolean(d.is_leader ?? d.isLeader ?? false),
-        }));
+        const remoteAccounts: TradingAccount[] = data.map(d => {
+          const gName = d.group_name || d.groupName || 'Default Group';
+          const isArch = Boolean(d.is_archived ?? d.isArchived ?? localArchived.has(gName));
+          return {
+            id: d.id,
+            name: d.name,
+            groupName: gName,
+            type: d.type || 'Eval',
+            firm: d.firm || 'Lucid',
+            balance: Number(d.balance || 0),
+            profitTarget: Number(d.profit_target || d.profitTarget || 0),
+            maxDrawdown: Number(d.max_drawdown || d.maxDrawdown || 0),
+            inputType: d.input_type || d.inputType || 'Tradovate',
+            isLeader: Boolean(d.is_leader ?? d.isLeader ?? false),
+            isArchived: isArch,
+          };
+        });
 
         // Flush out local ghost/deleted accounts in Dexie to avoid desync
         if (db.accounts) {
@@ -95,7 +120,12 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     }
 
     const localData = await cloudDb.getAccounts();
-    setAccounts(localData);
+    setAccounts(
+      localData.map(a => ({
+        ...a,
+        isArchived: Boolean(a.isArchived || localArchived.has(a.groupName))
+      }))
+    );
   };
 
   useEffect(() => {
@@ -198,8 +228,63 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     loadAdjustments();
   }, [editingAccount?.id]);
 
-  const existingGroupNames = Array.from(new Set(accounts.map(a => a.groupName).filter(Boolean)));
+  // Partition active vs archived accounts
+  const activeAccounts = accounts.filter(a => !a.isArchived);
+  const archivedAccounts = accounts.filter(a => a.isArchived);
+
+  const existingGroupNames = Array.from(new Set(activeAccounts.map(a => a.groupName).filter(Boolean)));
   const existingFirms = Array.from(new Set(accounts.map(a => a.firm).filter(Boolean)));
+
+  // Archive / Unarchive an entire account group across the platform
+  const handleToggleArchiveGroup = async (groupName: string, archive: boolean) => {
+    if (
+      archive &&
+      !confirm(`Archive group "${groupName}"? All accounts and trades in this group will be completely hidden across all views until unarchived.`)
+    ) {
+      return;
+    }
+
+    const localArchived = getLocalArchivedGroups();
+    if (archive) localArchived.add(groupName);
+    else localArchived.delete(groupName);
+    setLocalArchivedGroups(localArchived);
+
+    const updated = accounts.map(a =>
+      a.groupName === groupName ? { ...a, isArchived: archive } : a
+    );
+    setAccounts(updated);
+
+    // If the archived group or one of its accounts was currently selected, reset scope to All Accounts
+    if (
+      archive &&
+      (selectedAccount === `Group: ${groupName}` ||
+        accounts.some(a => a.groupName === groupName && a.name === selectedAccount))
+    ) {
+      setSelectedAccount('All Accounts');
+      window.dispatchEvent(new CustomEvent('account-filter-changed', { detail: 'All Accounts' }));
+    }
+
+    try {
+      const { supabase } = await import('@/lib/supabase');
+      await supabase
+        .from('accounts')
+        .update({ is_archived: archive })
+        .eq('group_name', groupName);
+
+      if (db.accounts) {
+        const groupAccs = accounts.filter(a => a.groupName === groupName);
+        for (const acc of groupAccs) {
+          if (acc.id) {
+            await db.accounts.update(Number(acc.id), { isArchived: archive });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Supabase group archive sync warning:', err);
+    }
+
+    window.dispatchEvent(new CustomEvent('account-filter-changed'));
+  };
 
   // Toggle Account as Group Leader (Optimistic UI + Supabase & Dexie Sync)
   const handleToggleLeader = async (account: TradingAccount) => {
@@ -561,7 +646,8 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
       balance: Number(editingAccount.balance),
       profitTarget: Number(editingAccount.profitTarget) || 0,
       maxDrawdown: Number(editingAccount.maxDrawdown) || 0,
-      isLeader: Boolean(editingAccount.isLeader)
+      isLeader: Boolean(editingAccount.isLeader),
+      isArchived: Boolean(editingAccount.isArchived)
     };
 
     try {
@@ -670,11 +756,18 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     }
   };
 
-  const groupedAccounts: Record<string, typeof accounts> = {};
-  accounts.forEach(acc => {
+  const groupedActiveAccounts: Record<string, TradingAccount[]> = {};
+  activeAccounts.forEach(acc => {
     const g = acc.groupName || 'Default Group';
-    if (!groupedAccounts[g]) groupedAccounts[g] = [];
-    groupedAccounts[g].push(acc);
+    if (!groupedActiveAccounts[g]) groupedActiveAccounts[g] = [];
+    groupedActiveAccounts[g].push(acc);
+  });
+
+  const groupedArchivedAccounts: Record<string, TradingAccount[]> = {};
+  archivedAccounts.forEach(acc => {
+    const g = acc.groupName || 'Default Group';
+    if (!groupedArchivedAccounts[g]) groupedArchivedAccounts[g] = [];
+    groupedArchivedAccounts[g].push(acc);
   });
 
   const toggleGroupExpand = (groupName: string, e: React.MouseEvent) => {
@@ -749,7 +842,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
             )}
           </div>
 
-          {/* Account Group Selector */}
+          {/* Account Group Selector (Active Groups Only) */}
           {!isCollapsed && (
             <div className="relative">
               <button 
@@ -779,10 +872,10 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
                     <span className="text-[9px] font-bold bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">Global</span>
                   </button>
 
-                  {accounts.length === 0 ? (
-                    <div className="px-3 py-2 text-[11px] text-slate-400 text-center italic">No accounts created yet.</div>
+                  {activeAccounts.length === 0 ? (
+                    <div className="px-3 py-2 text-[11px] text-slate-400 text-center italic">No active accounts.</div>
                   ) : (
-                    Object.entries(groupedAccounts).map(([groupName, groupAccs]) => {
+                    Object.entries(groupedActiveAccounts).map(([groupName, groupAccs]) => {
                       const isExpanded = !!expandedGroups[groupName];
 
                       return (
@@ -954,7 +1047,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
 
       </aside>
 
-      {/* ACCOUNT MANAGER DRAWER WITH LEADER STAR & TRADOVATE DROPZONES */}
+      {/* ACCOUNT MANAGER DRAWER WITH LEADER STAR, ARCHIVING & TRADOVATE DROPZONES */}
       {isAccountManagerOpen && (
         <div 
           onClick={() => {
@@ -973,7 +1066,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
               <div className="flex items-center justify-between border-b border-slate-100 pb-4">
                 <div>
                   <h2 className="text-base font-black text-slate-900">Account Manager</h2>
-                  <p className="text-xs text-slate-500 font-medium">Star your group leader account (⭐). Uploading to the leader automatically replicates trades to all follower accounts.</p>
+                  <p className="text-xs text-slate-500 font-medium">Star your group leader (⭐) or archive groups to hide them across all views.</p>
                 </div>
                 <button 
                   onClick={() => {
@@ -1241,29 +1334,41 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
                 </button>
               )}
 
-              {/* EXISTING ACCOUNTS LIST WITH STAR LEADER SELECTION & DROPZONES */}
+              {/* ACTIVE ACCOUNT GROUPS */}
               <div className="space-y-6 pt-2">
-                <h3 className="text-xs font-black text-slate-400 uppercase tracking-wider">Existing Accounts</h3>
+                <h3 className="text-xs font-black text-slate-400 uppercase tracking-wider">Active Account Groups</h3>
                 
-                {Object.keys(groupedAccounts).length === 0 ? (
-                  <p className="text-xs text-slate-400 italic text-center py-6">No accounts created yet.</p>
+                {Object.keys(groupedActiveAccounts).length === 0 ? (
+                  <p className="text-xs text-slate-400 italic text-center py-6">No active accounts.</p>
                 ) : (
-                  Object.entries(groupedAccounts).map(([groupName, groupAccs], groupIdx) => {
+                  Object.entries(groupedActiveAccounts).map(([groupName, groupAccs], groupIdx) => {
                     const leaderAccount = groupAccs.find(a => a.isLeader);
 
                     return (
                       <div key={groupName} className="space-y-3">
                         {groupIdx > 0 && <hr className="border-t-2 border-[#ec3044] my-4" />}
                         
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
                             <span className="w-2 h-2 rounded-full bg-[#ec3044]"></span>
                             {groupName}
                           </span>
-                          <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-                            {groupAccs.length} account{groupAccs.length === 1 ? '' : 's'}
-                            {leaderAccount ? ` • Leader: ${leaderAccount.name}` : ' • No Leader Starred'}
-                          </span>
+
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                              {groupAccs.length} account{groupAccs.length === 1 ? '' : 's'}
+                              {leaderAccount ? ` • Leader: ${leaderAccount.name}` : ''}
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleArchiveGroup(groupName, true)}
+                              className="flex items-center gap-1 text-[10px] font-bold text-slate-500 hover:text-amber-700 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 px-2 py-0.5 rounded-lg transition cursor-pointer"
+                              title="Archive & Hide Group Across All Views"
+                            >
+                              <Archive className="w-3 h-3" /> Archive
+                            </button>
+                          </div>
                         </div>
 
                         <div className="space-y-3">
@@ -1400,6 +1505,45 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
                   })
                 )}
               </div>
+
+              {/* ARCHIVED GROUPS DRAWER SECTION */}
+              {Object.keys(groupedArchivedAccounts).length > 0 && (
+                <div className="pt-4 border-t border-slate-200 space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedSection(!showArchivedSection)}
+                    className="w-full flex items-center justify-between text-xs font-black text-slate-500 hover:text-slate-800 uppercase tracking-wider cursor-pointer py-1"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Archive className="w-3.5 h-3.5 text-slate-400" />
+                      Archived Groups ({Object.keys(groupedArchivedAccounts).length})
+                    </span>
+                    {showArchivedSection ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                  </button>
+
+                  {showArchivedSection && (
+                    <div className="space-y-2.5">
+                      {Object.entries(groupedArchivedAccounts).map(([groupName, groupAccs]) => (
+                        <div key={groupName} className="p-3 bg-slate-100/80 border border-slate-200 rounded-xl flex items-center justify-between">
+                          <div>
+                            <div className="text-xs font-black text-slate-700 uppercase">{groupName}</div>
+                            <div className="text-[10px] text-slate-500 font-medium">
+                              {groupAccs.length} hidden account{groupAccs.length === 1 ? '' : 's'} ({groupAccs.map(a => a.name).join(', ')})
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleArchiveGroup(groupName, false)}
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-emerald-50 text-slate-800 hover:text-emerald-700 border border-slate-300 hover:border-emerald-300 rounded-lg text-xs font-bold transition cursor-pointer shadow-2xs"
+                          >
+                            <ArchiveRestore className="w-3.5 h-3.5" /> Unarchive
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
             </div>
 

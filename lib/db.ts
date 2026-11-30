@@ -48,6 +48,7 @@ export interface TradingAccount {
   maxDrawdown?: number;
   inputType: 'Tradovate' | 'AMP';
   isLeader?: boolean;     // Starred leader account of the group
+  isArchived?: boolean;   // Archived/hidden group status
 }
 
 export interface AccountAdjustment {
@@ -95,9 +96,9 @@ export class TradeZellaDatabase extends Dexie {
   constructor() {
     super('TradeZellaDB');
 
-    this.version(10).stores({
+    this.version(11).stores({
       trades: '++id, openDate, symbol, status, side, strategy, account, accountGroup, leaderTradeId',
-      accounts: '++id, name, groupName, type, firm, inputType, profitTarget, maxDrawdown, isLeader',
+      accounts: '++id, name, groupName, type, firm, inputType, profitTarget, maxDrawdown, isLeader, isArchived',
       strategies: '++id, &name',
       setups: '++id, &name',
       mistakes: '++id, &name',
