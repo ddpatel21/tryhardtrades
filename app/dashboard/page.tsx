@@ -45,13 +45,26 @@ export default function DashboardPage() {
   const [strategies, setStrategies] = useState<any[]>([]);
   const [mistakeTagsList, setMistakeTagsList] = useState<any[]>([]);
   const [adjustments, setAdjustments] = useState<AccountAdjustment[]>([]);
+  const [archivedGroupsList, setArchivedGroupsList] = useState<string[]>([]);
 
   const [targetInput, setTargetInput] = useState<string>('');
   const [drawdownInput, setDrawdownInput] = useState<string>('');
   const [reportDate, setReportDate] = useState<string>('');
   const [reportAuditId, setReportAuditId] = useState<string>('');
 
+  const readArchivedGroups = (): string[] => {
+    try {
+      if (typeof window === 'undefined') return [];
+      const raw = localStorage.getItem('tryhard_archived_groups');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  };
+
   const loadData = async () => {
+    setArchivedGroupsList(readArchivedGroups());
+
     const tradesData = await cloudDb.getTrades();
     const accountsData = await cloudDb.getAccounts();
     const strats = await db.strategies.toArray();
@@ -127,15 +140,14 @@ export default function DashboardPage() {
   useEffect(() => {
     const handleAccountFilterChanged = (e: any) => {
       const detail = e.detail;
-      if (detail === 'All Accounts' || !detail) {
+      if (detail === 'All Accounts') {
         setActiveFilterSelection({ type: 'global', name: 'All Accounts' });
-      } else if (typeof detail === 'object' && detail.type === 'group') {
+      } else if (detail && typeof detail === 'object' && detail.type === 'group') {
         setActiveFilterSelection({ type: 'group', name: detail.name });
-      } else {
-        setActiveFilterSelection({ 
-          type: 'account', 
-          name: typeof detail === 'object' ? detail.name : detail 
-        });
+      } else if (detail && typeof detail === 'object' && detail.type === 'account') {
+        setActiveFilterSelection({ type: 'account', name: detail.name });
+      } else if (typeof detail === 'string' && detail.length > 0) {
+        setActiveFilterSelection({ type: 'account', name: detail });
       }
       loadData();
     };
@@ -144,14 +156,51 @@ export default function DashboardPage() {
     return () => window.removeEventListener('account-filter-changed', handleAccountFilterChanged);
   }, []);
 
+  // Strict Active vs Archived Separation
+  const archivedGroupSet = useMemo(() => new Set(archivedGroupsList), [archivedGroupsList]);
+
+  const activeAccounts = useMemo(
+    () => accounts.filter(a => !a.isArchived && !a.is_archived && !archivedGroupSet.has(a.groupName || a.group_name)),
+    [accounts, archivedGroupSet]
+  );
+
+  const archivedAccountNames = useMemo(() => {
+    const set = new Set<string>();
+    accounts.forEach(a => {
+      const g = a.groupName || a.group_name;
+      if (a.isArchived || a.is_archived || archivedGroupSet.has(g)) {
+        if (a.name) set.add(a.name);
+      }
+    });
+    return set;
+  }, [accounts, archivedGroupSet]);
+
+  const activeAccountNames = useMemo(() => new Set(activeAccounts.map(a => a.name)), [activeAccounts]);
+
   const scopedTrades = rawTrades.filter((trade) => {
+    const tradeGroup = trade.accountGroup || trade.account_group;
+    // 1. Block any trade tagged with an archived group
+    if (tradeGroup && archivedGroupSet.has(tradeGroup)) return false;
+    // 2. Block any trade belonging to an archived account name
+    if (trade.account && archivedAccountNames.has(trade.account)) return false;
+    // 3. In Global (All Accounts) mode, only include trades from active accounts (or unassigned if no accounts exist)
+    if (activeFilterSelection.type === 'global') {
+      if (accounts.length > 0 && trade.account && !activeAccountNames.has(trade.account)) {
+        return false;
+      }
+      return true;
+    }
+    // 4. Single Account scope
     if (activeFilterSelection.type === 'account') {
-      if (trade.account !== activeFilterSelection.name) return false;
-    } else if (activeFilterSelection.type === 'group') {
-      const groupAccounts = accounts
-        .filter(a => a.groupName === activeFilterSelection.name)
+      return trade.account === activeFilterSelection.name && activeAccountNames.has(trade.account);
+    }
+    // 5. Group scope
+    if (activeFilterSelection.type === 'group') {
+      if (archivedGroupSet.has(activeFilterSelection.name)) return false;
+      const groupAccounts = activeAccounts
+        .filter(a => (a.groupName || a.group_name) === activeFilterSelection.name)
         .map(a => a.name);
-      if (!trade.account || !groupAccounts.includes(trade.account)) return false;
+      return Boolean(trade.account && groupAccounts.includes(trade.account));
     }
     return true;
   });
@@ -189,7 +238,9 @@ export default function DashboardPage() {
         };
       }
 
-      if (trade.account) clusters[clusterKey].uniqueAccounts.add(trade.account);
+      if (trade.account && activeAccountNames.has(trade.account)) {
+        clusters[clusterKey].uniqueAccounts.add(trade.account);
+      }
     });
 
     return Object.values(clusters).map(({ baseTrade, uniqueAccounts }) => {
@@ -207,19 +258,20 @@ export default function DashboardPage() {
         accountCount: count,
       };
     });
-  }, [scopedTrades, isIndividualAccountView]);
+  }, [scopedTrades, isIndividualAccountView, activeAccountNames]);
 
-  const validAccountIds = new Set(accounts.map(a => String(a.id)));
+  // Exclude adjustments belonging to deleted or archived accounts
+  const validAccountIds = new Set(activeAccounts.map(a => String(a.id)));
   const filteredAdjustments = adjustments
     .filter(adj => validAccountIds.has(String(adj.accountId)))
     .filter(adj => {
       if (activeFilterSelection.type === 'account') {
-        const selectedAccObj = accounts.find(a => a.name === activeFilterSelection.name);
-        if (!selectedAccObj) return String(adj.accountId) === String(activeFilterSelection.name);
+        const selectedAccObj = activeAccounts.find(a => a.name === activeFilterSelection.name);
+        if (!selectedAccObj) return false;
         return String(adj.accountId) === String(selectedAccObj.id);
       } else if (activeFilterSelection.type === 'group') {
-        const groupAccountIds = accounts
-          .filter(a => a.groupName === activeFilterSelection.name)
+        const groupAccountIds = activeAccounts
+          .filter(a => (a.groupName || a.group_name) === activeFilterSelection.name)
           .map(a => String(a.id));
         return groupAccountIds.includes(String(adj.accountId));
       }
@@ -256,35 +308,39 @@ export default function DashboardPage() {
 
   const netPnLAfterWithdrawals = grossTradePnL + totalDeposits - totalWithdrawals;
 
-  const currentAccountObj = accounts.find(a => a.name === activeFilterSelection.name);
+  const currentAccountObj = activeAccounts.find(a => a.name === activeFilterSelection.name);
   const baselineAccountSize = currentAccountObj?.balance ? Number(currentAccountObj.balance) : 0;
 
+  // Target Goal ($): supports direct P&L delta (e.g. 3000) or full target balance (e.g. 53000 on 50k account)
   let targetPnL: number | null = null;
-  if (targetInput.trim()) {
+  if (targetInput.trim() && targetInput.trim() !== '-') {
     const rawT = parseFloat(targetInput);
-    if (!isNaN(rawT) && rawT !== 0) {
-      if (baselineAccountSize > 0 && rawT > baselineAccountSize) {
+    if (!isNaN(rawT)) {
+      if (baselineAccountSize > 0 && rawT > baselineAccountSize * 0.8) {
         targetPnL = rawT - baselineAccountSize;
       } else {
-        targetPnL = Math.abs(rawT);
+        targetPnL = rawT;
       }
     }
   }
 
+  // Min Floor ($): supports negative loss limit (-2500), zero (0), or positive locked trailing floor (+250, +1000)
+  // Also converts full balance floor (e.g. 50250 on a 50000 account -> +250)
   let drawdownPnL: number | null = null;
-  if (drawdownInput.trim()) {
+  if (drawdownInput.trim() && drawdownInput.trim() !== '-') {
     const rawD = parseFloat(drawdownInput);
-    if (!isNaN(rawD) && rawD !== 0) {
-      if (baselineAccountSize > 0 && rawD > baselineAccountSize * 0.5) {
-        drawdownPnL = -(baselineAccountSize - rawD);
+    if (!isNaN(rawD)) {
+      if (baselineAccountSize > 0 && rawD >= baselineAccountSize * 0.8) {
+        drawdownPnL = rawD - baselineAccountSize;
       } else {
-        drawdownPnL = -Math.abs(rawD);
+        drawdownPnL = rawD;
       }
     }
   }
 
   const distanceToTarget = targetPnL !== null ? targetPnL - netPnLAfterWithdrawals : null;
   const distanceToDrawdown = drawdownPnL !== null ? netPnLAfterWithdrawals - drawdownPnL : null;
+  const isTrailingFloorPositive = drawdownPnL !== null && drawdownPnL > 0;
 
   const mistakeMap: Record<string, { count: number; totalCost: number }> = {};
   clusteredTrades.forEach(t => {
@@ -430,6 +486,12 @@ export default function DashboardPage() {
     setHoveredPointIndex(nearestIndex);
   };
 
+  const formatSignedDollar = (val: number) => {
+    if (val > 0) return `+$${val.toLocaleString()}`;
+    if (val < 0) return `-$${Math.abs(val).toLocaleString()}`;
+    return `$0`;
+  };
+
   const handleDownloadPDF = () => {
     window.print();
   };
@@ -437,7 +499,6 @@ export default function DashboardPage() {
   return (
     <div className="p-8 bg-[#F8F9FD] min-h-screen text-slate-800 font-sans space-y-8 w-full max-w-[1700px] mx-auto">
 
-      {/* INSTITUTIONAL PDF RENDER ENGINE */}
       <style jsx global>{`
         @media print {
           @page {
@@ -461,7 +522,6 @@ export default function DashboardPage() {
             display: block !important;
           }
 
-          /* Watermark background on all printed pages */
           .doc-sheet {
             page-break-after: always !important;
             break-after: page !important;
@@ -600,7 +660,7 @@ export default function DashboardPage() {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Equity Curve Performance</h2>
-            <p className="text-[11px] text-slate-400">Plots chronological execution milestones across all active accounts without artificial smoothing.</p>
+            <p className="text-[11px] text-slate-400">Set target and trailing drawdown floors (supports negative loss limits or positive locked profit floors above $0).</p>
           </div>
 
           <div className="flex items-center gap-2">
@@ -616,15 +676,23 @@ export default function DashboardPage() {
               />
             </div>
 
-            <div className="flex items-center gap-1.5 bg-rose-50/60 border border-rose-200/80 px-2.5 py-1 rounded-xl">
-              <ShieldAlert className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border ${
+              isTrailingFloorPositive
+                ? 'bg-amber-50/70 border-amber-300'
+                : 'bg-rose-50/60 border-rose-200/80'
+            }`}>
+              <ShieldAlert className={`w-3.5 h-3.5 shrink-0 ${isTrailingFloorPositive ? 'text-amber-600' : 'text-rose-600'}`} />
               <input 
                 type="number" 
                 step="any"
-                placeholder="Min Floor ($)"
+                placeholder="Min Floor (+/- $)"
                 value={drawdownInput}
                 onChange={(e) => handleDrawdownChange(e.target.value)}
-                className="bg-transparent text-xs font-bold text-rose-800 placeholder:text-rose-400 focus:outline-none w-36"
+                className={`bg-transparent text-xs font-bold focus:outline-none w-36 ${
+                  isTrailingFloorPositive
+                    ? 'text-amber-900 placeholder:text-amber-400'
+                    : 'text-rose-800 placeholder:text-rose-400'
+                }`}
               />
             </div>
           </div>
@@ -649,9 +717,11 @@ export default function DashboardPage() {
               <div className={`flex items-center gap-1 px-2.5 py-1 rounded-xl font-bold border ${
                 distanceToDrawdown <= 0 
                   ? 'bg-rose-600 text-white border-rose-700 animate-pulse' 
-                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                  : isTrailingFloorPositive
+                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
               }`}>
-                <span>⚠️</span>
+                <span>{isTrailingFloorPositive ? '🔒' : '⚠️'}</span>
                 <span>
                   {distanceToDrawdown <= 0 
                     ? `Breached by $${Math.abs(distanceToDrawdown).toFixed(2)}` 
@@ -724,16 +794,32 @@ export default function DashboardPage() {
                 <g>
                   <line x1={0} y1={targetY} x2={svgWidth} y2={targetY} stroke="#10b981" strokeWidth="2" strokeDasharray="5 3" />
                   <text x={svgWidth - 10} y={targetY - 6} textAnchor="end" fill="#059669" fontSize="11" fontFamily="monospace" fontWeight="bold">
-                    TARGET: +${targetPnL?.toLocaleString()}
+                    TARGET: {formatSignedDollar(targetPnL || 0)}
                   </text>
                 </g>
               )}
 
               {drawdownY !== null && (
                 <g>
-                  <line x1={0} y1={drawdownY} x2={svgWidth} y2={drawdownY} stroke="#e11d48" strokeWidth="2" strokeDasharray="5 3" />
-                  <text x={svgWidth - 10} y={drawdownY + 14} textAnchor="end" fill="#e11d48" fontSize="11" fontFamily="monospace" fontWeight="bold">
-                    MIN FLOOR: -${Math.abs(drawdownPnL || 0).toLocaleString()}
+                  <line 
+                    x1={0} 
+                    y1={drawdownY} 
+                    x2={svgWidth} 
+                    y2={drawdownY} 
+                    stroke={isTrailingFloorPositive ? '#d97706' : '#e11d48'} 
+                    strokeWidth="2" 
+                    strokeDasharray="5 3" 
+                  />
+                  <text 
+                    x={svgWidth - 10} 
+                    y={drawdownY + 14} 
+                    textAnchor="end" 
+                    fill={isTrailingFloorPositive ? '#b45309' : '#e11d48'} 
+                    fontSize="11" 
+                    fontFamily="monospace" 
+                    fontWeight="bold"
+                  >
+                    {isTrailingFloorPositive ? 'TRAILING FLOOR:' : 'MIN FLOOR:'} {formatSignedDollar(drawdownPnL || 0)}
                   </text>
                 </g>
               )}
@@ -838,14 +924,12 @@ export default function DashboardPage() {
 
       <div className="hidden print:block w-full text-slate-900 font-sans text-xs">
         
-        {/* Full-bleed background image tag */}
         <img src="/stonks-bg.jpg" alt="Watermark" className="stonks-watermark" />
 
         {/* ================= PAGE 1: EXECUTIVE AUDIT TEAR SHEET ================= */}
         <section className="doc-sheet">
           <div className="space-y-4">
             
-            {/* Header Block */}
             <div className="bg-white/95 rounded-xl border border-slate-200 p-4 shadow-sm border-t-4 border-t-[#EC3044]">
               <div className="flex justify-between items-start">
                 <div className="space-y-1">
@@ -886,7 +970,6 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* Primary KPI Matrix */}
             <div className="grid grid-cols-4 gap-3 avoid-break">
               <div className="bg-white/95 border border-slate-200 rounded-xl p-3 shadow-xs">
                 <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider block">Net Realized Return</span>
@@ -923,7 +1006,6 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* Supporting Financial Matrix */}
             <div className="grid grid-cols-4 gap-3 avoid-break">
               <div className="bg-white/95 border border-slate-200 rounded-lg p-2.5 shadow-xs">
                 <span className="text-[8px] font-black text-slate-400 uppercase tracking-wider">Gross Profits</span>
@@ -943,7 +1025,6 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* Clean Equity Curve */}
             <div className="bg-white/95 border border-slate-200 rounded-2xl p-4 avoid-break shadow-sm">
               <div className="flex justify-between items-center border-b border-slate-200 pb-2 mb-2">
                 <div className="flex items-center gap-1.5">
@@ -987,16 +1068,16 @@ export default function DashboardPage() {
                     <g>
                       <line x1={0} y1={targetY} x2={svgWidth} y2={targetY} stroke="#10b981" strokeWidth="2" strokeDasharray="5 3" />
                       <text x={svgWidth - 10} y={targetY - 6} textAnchor="end" fill="#059669" fontSize="11" fontFamily="monospace" fontWeight="bold">
-                        TARGET: +${targetPnL?.toLocaleString()}
+                        TARGET: {formatSignedDollar(targetPnL || 0)}
                       </text>
                     </g>
                   )}
 
                   {drawdownY !== null && (
                     <g>
-                      <line x1={0} y1={drawdownY} x2={svgWidth} y2={drawdownY} stroke="#e11d48" strokeWidth="2" strokeDasharray="5 3" />
-                      <text x={svgWidth - 10} y={drawdownY + 14} textAnchor="end" fill="#e11d48" fontSize="11" fontFamily="monospace" fontWeight="bold">
-                        MAX LOSS FLOOR: -${Math.abs(drawdownPnL || 0).toLocaleString()}
+                      <line x1={0} y1={drawdownY} x2={svgWidth} y2={drawdownY} stroke={isTrailingFloorPositive ? '#d97706' : '#e11d48'} strokeWidth="2" strokeDasharray="5 3" />
+                      <text x={svgWidth - 10} y={drawdownY + 14} textAnchor="end" fill={isTrailingFloorPositive ? '#b45309' : '#e11d48'} fontSize="11" fontFamily="monospace" fontWeight="bold">
+                        {isTrailingFloorPositive ? 'TRAILING FLOOR:' : 'MIN FLOOR:'} {formatSignedDollar(drawdownPnL || 0)}
                       </text>
                     </g>
                   )}
@@ -1042,7 +1123,6 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* Session Edge Table & Verification Standards */}
             <div className="grid grid-cols-2 gap-4 avoid-break">
               <div className="bg-white/95 border border-slate-200 rounded-xl p-3 shadow-xs">
                 <span className="text-[10px] font-black uppercase text-slate-900 tracking-wider flex items-center gap-1.5 mb-2">
@@ -1074,7 +1154,6 @@ export default function DashboardPage() {
 
           </div>
 
-          {/* Page 1 Footer */}
           <div className="bg-white/95 px-4 py-2 rounded-xl border border-slate-200 flex justify-between text-[8.5px] font-mono text-slate-600 shadow-xs mt-3 avoid-break">
             <span>TryhardTrades Performance Analytics Engine • Verification ID: {reportAuditId}</span>
             <span>Section 1: Executive Overview</span>
@@ -1099,7 +1178,6 @@ export default function DashboardPage() {
               </span>
             </div>
 
-            {/* Continuous Execution Table with strict non-wrapping date/contract columns */}
             <div className="bg-white/95 border border-slate-200 rounded-xl overflow-hidden shadow-xs mb-4">
               <table className="w-full text-left text-[10.5px]">
                 <thead className="bg-slate-100 text-slate-800 font-black border-b border-slate-200">
@@ -1147,7 +1225,6 @@ export default function DashboardPage() {
               </table>
             </div>
 
-            {/* Cryptographic Seal & Verification Block */}
             <div className="bg-white/95 border border-slate-200 rounded-2xl p-4 avoid-break mb-3 shadow-xs">
               <div className="flex items-center justify-between">
                 <div className="space-y-1.5 max-w-xl">
@@ -1176,7 +1253,6 @@ export default function DashboardPage() {
 
           </div>
 
-          {/* Master Document Termination Footer */}
           <div className="bg-white/95 px-4 py-2 rounded-xl border border-slate-200 flex justify-between text-[8.5px] font-mono text-slate-600 avoid-break shadow-xs mt-3">
             <span>TryhardTrades Audit Infrastructure • End of Official Statement</span>
             <span>Document Checksum Validated</span>
