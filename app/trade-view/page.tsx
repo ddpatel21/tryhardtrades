@@ -74,8 +74,21 @@ export default function TradeViewPage() {
   const [savedSetups, setSavedSetups] = useState<any[]>([]);
   const [savedMistakes, setSavedMistakes] = useState<any[]>([]);
   const [adjustments, setAdjustments] = useState<AccountAdjustment[]>([]);
+  const [archivedGroupsList, setArchivedGroupsList] = useState<string[]>([]);
+
+  const readArchivedGroups = (): string[] => {
+    try {
+      if (typeof window === 'undefined') return [];
+      const raw = localStorage.getItem('tryhard_archived_groups');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  };
 
   const fetchCloudData = async () => {
+    setArchivedGroupsList(readArchivedGroups());
+
     const trades = await cloudDb.getTrades();
     const accs = await cloudDb.getAccounts();
     const strats = await db.strategies.toArray();
@@ -161,15 +174,14 @@ export default function TradeViewPage() {
   useEffect(() => {
     const handleAccountFilterChanged = (e: any) => {
       const detail = e.detail;
-      if (detail === 'All Accounts' || !detail) {
+      if (detail === 'All Accounts') {
         setActiveFilterSelection({ type: 'global', name: 'All Accounts' });
-      } else if (typeof detail === 'object' && detail.type === 'group') {
+      } else if (detail && typeof detail === 'object' && detail.type === 'group') {
         setActiveFilterSelection({ type: 'group', name: detail.name });
-      } else {
-        setActiveFilterSelection({ 
-          type: 'account', 
-          name: typeof detail === 'object' ? detail.name : detail 
-        });
+      } else if (detail && typeof detail === 'object' && detail.type === 'account') {
+        setActiveFilterSelection({ type: 'account', name: detail.name });
+      } else if (typeof detail === 'string' && detail.length > 0) {
+        setActiveFilterSelection({ type: 'account', name: detail });
       }
       fetchCloudData();
     };
@@ -201,34 +213,56 @@ export default function TradeViewPage() {
   }, []);
 
   // Exclude archived accounts & groups across Trade View
-  const archivedGroupSet = useMemo(() => {
-    try {
-      const raw = typeof window !== 'undefined' ? localStorage.getItem('tryhard_archived_groups') : null;
-      return raw ? new Set<string>(JSON.parse(raw)) : new Set<string>();
-    } catch {
-      return new Set<string>();
-    }
-  }, [accounts]);
+  const archivedGroupSet = useMemo(() => new Set(archivedGroupsList), [archivedGroupsList]);
 
   const activeAccounts = useMemo(
-    () => accounts.filter(a => !a.isArchived && !a.is_archived && !archivedGroupSet.has(a.groupName)),
+    () => accounts.filter(a => !a.isArchived && !a.is_archived && !archivedGroupSet.has(a.groupName || a.group_name)),
     [accounts, archivedGroupSet]
   );
+
+  // Auto-scope from global to the sole active account group whenever only 1 active group exists
+  useEffect(() => {
+    const uniqueActiveGroups = Array.from(
+      new Set(
+        activeAccounts
+          .map(a => a.groupName || a.group_name)
+          .filter(Boolean)
+      )
+    );
+
+    if (uniqueActiveGroups.length === 1 && activeFilterSelection.type === 'global') {
+      setActiveFilterSelection({ type: 'group', name: uniqueActiveGroups[0] });
+    }
+  }, [activeAccounts, activeFilterSelection.type]);
+
+  const archivedAccountNames = useMemo(() => {
+    const set = new Set<string>();
+    accounts.forEach(a => {
+      const g = a.groupName || a.group_name;
+      if (a.isArchived || a.is_archived || archivedGroupSet.has(g)) {
+        if (a.name) set.add(a.name);
+      }
+    });
+    return set;
+  }, [accounts, archivedGroupSet]);
 
   const activeAccountNames = useMemo(() => new Set(activeAccounts.map(a => a.name)), [activeAccounts]);
 
   const scopedTrades = rawTrades.filter((trade) => {
-    if (trade.accountGroup && archivedGroupSet.has(trade.accountGroup)) return false;
-    if (trade.account && accounts.length > 0 && !activeAccountNames.has(trade.account)) {
-      const existsInDb = accounts.some(a => a.name === trade.account);
-      if (existsInDb) return false; // Account belongs to an archived group
-    }
+    const tradeGroup = trade.accountGroup || trade.account_group;
+    if (tradeGroup && archivedGroupSet.has(tradeGroup)) return false;
+    if (trade.account && archivedAccountNames.has(trade.account)) return false;
 
-    if (activeFilterSelection.type === 'account') {
-      if (trade.account !== activeFilterSelection.name) return false;
+    if (activeFilterSelection.type === 'global') {
+      if (accounts.length > 0 && trade.account && !activeAccountNames.has(trade.account)) {
+        return false;
+      }
+    } else if (activeFilterSelection.type === 'account') {
+      if (trade.account !== activeFilterSelection.name || !activeAccountNames.has(trade.account)) return false;
     } else if (activeFilterSelection.type === 'group') {
+      if (archivedGroupSet.has(activeFilterSelection.name)) return false;
       const groupAccounts = activeAccounts
-        .filter(a => a.groupName === activeFilterSelection.name)
+        .filter(a => (a.groupName || a.group_name) === activeFilterSelection.name)
         .map(a => a.name);
       if (!trade.account || !groupAccounts.includes(trade.account)) return false;
     }
@@ -287,7 +321,7 @@ export default function TradeViewPage() {
       }
 
       clusters[clusterKey].allIds.push(trade.id);
-      if (trade.account) {
+      if (trade.account && activeAccountNames.has(trade.account)) {
         clusters[clusterKey].uniqueAccountNames.add(trade.account);
       }
     });
@@ -307,7 +341,7 @@ export default function TradeViewPage() {
         allIds
       };
     });
-  }, [scopedTrades, isIndividualAccountView]);
+  }, [scopedTrades, isIndividualAccountView, activeAccountNames]);
 
   const validAccountIds = new Set(activeAccounts.map(a => String(a.id)));
   const filteredAdjustments = adjustments
@@ -315,11 +349,11 @@ export default function TradeViewPage() {
     .filter(adj => {
       if (activeFilterSelection.type === 'account') {
         const selectedAccObj = activeAccounts.find(a => a.name === activeFilterSelection.name);
-        if (!selectedAccObj) return String(adj.accountId) === String(activeFilterSelection.name);
+        if (!selectedAccObj) return false;
         return String(adj.accountId) === String(selectedAccObj.id);
       } else if (activeFilterSelection.type === 'group') {
         const groupAccountIds = activeAccounts
-          .filter(a => a.groupName === activeFilterSelection.name)
+          .filter(a => (a.groupName || a.group_name) === activeFilterSelection.name)
           .map(a => String(a.id));
         return groupAccountIds.includes(String(adj.accountId));
       }

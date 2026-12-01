@@ -164,6 +164,21 @@ export default function DashboardPage() {
     [accounts, archivedGroupSet]
   );
 
+  // Auto-scope from global to the sole active account group whenever only 1 active group exists
+  useEffect(() => {
+    const uniqueActiveGroups = Array.from(
+      new Set(
+        activeAccounts
+          .map(a => a.groupName || a.group_name)
+          .filter(Boolean)
+      )
+    );
+
+    if (uniqueActiveGroups.length === 1 && activeFilterSelection.type === 'global') {
+      setActiveFilterSelection({ type: 'group', name: uniqueActiveGroups[0] });
+    }
+  }, [activeAccounts, activeFilterSelection.type]);
+
   const archivedAccountNames = useMemo(() => {
     const set = new Set<string>();
     accounts.forEach(a => {

@@ -232,6 +232,23 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
   const activeAccounts = accounts.filter(a => !a.isArchived);
   const archivedAccounts = accounts.filter(a => a.isArchived);
 
+  // Auto-scope from global ('All Accounts') to the sole active account group when only 1 active group exists
+  useEffect(() => {
+    const uniqueActiveGroups = Array.from(
+      new Set(activeAccounts.map(a => a.groupName).filter(Boolean))
+    );
+
+    if (uniqueActiveGroups.length === 1 && selectedAccount === 'All Accounts') {
+      const onlyGroup = uniqueActiveGroups[0];
+      setSelectedAccount(`Group: ${onlyGroup}`);
+      window.dispatchEvent(
+        new CustomEvent('account-filter-changed', {
+          detail: { type: 'group', name: onlyGroup },
+        })
+      );
+    }
+  }, [activeAccounts, selectedAccount]);
+
   const existingGroupNames = Array.from(new Set(activeAccounts.map(a => a.groupName).filter(Boolean)));
   const existingFirms = Array.from(new Set(accounts.map(a => a.firm).filter(Boolean)));
 
@@ -254,14 +271,36 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     );
     setAccounts(updated);
 
-    // If the archived group or one of its accounts was currently selected, reset scope to All Accounts
-    if (
+    // Determine remaining active groups and pivot scope if needed
+    const remainingActiveGroups = Array.from(
+      new Set(
+        updated
+          .filter(a => !a.isArchived)
+          .map(a => a.groupName)
+          .filter(Boolean)
+      )
+    );
+
+    const wasCurrentSelectionArchived =
       archive &&
       (selectedAccount === `Group: ${groupName}` ||
-        accounts.some(a => a.groupName === groupName && a.name === selectedAccount))
-    ) {
-      setSelectedAccount('All Accounts');
-      window.dispatchEvent(new CustomEvent('account-filter-changed', { detail: 'All Accounts' }));
+        accounts.some(a => a.groupName === groupName && a.name === selectedAccount));
+
+    if (wasCurrentSelectionArchived || (selectedAccount === 'All Accounts' && remainingActiveGroups.length === 1)) {
+      if (remainingActiveGroups.length === 1) {
+        const soleGroup = remainingActiveGroups[0];
+        setSelectedAccount(`Group: ${soleGroup}`);
+        window.dispatchEvent(
+          new CustomEvent('account-filter-changed', {
+            detail: { type: 'group', name: soleGroup },
+          })
+        );
+      } else {
+        setSelectedAccount('All Accounts');
+        window.dispatchEvent(
+          new CustomEvent('account-filter-changed', { detail: 'All Accounts' })
+        );
+      }
     }
 
     try {
