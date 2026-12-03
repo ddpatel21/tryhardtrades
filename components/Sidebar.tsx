@@ -271,7 +271,6 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     );
     setAccounts(updated);
 
-    // Determine remaining active groups and pivot scope if needed
     const remainingActiveGroups = Array.from(
       new Set(
         updated
@@ -332,7 +331,6 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     const targetLeaderState = !account.isLeader;
     const currentGroupName = account.groupName;
 
-    // 1. Optimistic React state update
     const updatedAccounts = accounts.map(a => {
       if (a.groupName === currentGroupName) {
         return {
@@ -344,7 +342,6 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     });
     setAccounts(updatedAccounts);
 
-    // 2. Persist to Supabase & Dexie
     try {
       const { supabase } = await import('@/lib/supabase');
       const sameGroupAccounts = accounts.filter(a => a.groupName === currentGroupName);
@@ -370,17 +367,44 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     }
   };
 
-  // Robust Tradovate CSV Parser with fee rates: $1.00/micro, $3.50/mini
+  // RFC-4180 Quote-Aware CSV Line Splitter (handles commas inside quoted fields like "$1,010.00")
+  const splitCSVLine = (line: string): string[] => {
+    const result: string[] = [];
+    let current = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (char === ',' && !inQuotes) {
+        result.push(current.trim());
+        current = '';
+      } else {
+        current += char;
+      }
+    }
+    result.push(current.trim());
+    return result;
+  };
+
+  // Robust Tradovate CSV Parser with Quote-Safe Splitting, FIFO Fill Consolidation & Fee Rates ($1/micro, $3.50/mini)
   const parseTradovateCSV = (csvText: string): Partial<TradeItem>[] => {
-    const lines = csvText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const cleanedText = csvText.replace(/^\uFEFF/, '');
+    const lines = cleanedText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (lines.length < 2) return [];
 
-    const headers = lines[0].split(',').map(h => h.replace(/['"]+/g, '').trim().toLowerCase());
+    const headers = splitCSVLine(lines[0]).map(h => h.replace(/^['"]+|['"]+$/g, '').trim().toLowerCase());
     const parsedRows: Partial<TradeItem>[] = [];
 
     const cleanNumber = (val: string): number => {
       if (!val) return 0;
-      const cleaned = val.replace(/[\$,]/g, '').trim();
+      const cleaned = val.replace(/[\$,'"]/g, '').trim();
       if (cleaned.startsWith('(') && cleaned.endsWith(')')) {
         return -parseFloat(cleaned.slice(1, -1)) || 0;
       }
@@ -391,6 +415,21 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
       const upper = sym.toUpperCase().trim();
       const isMicro = upper.startsWith('M') && upper.length >= 4 && !upper.startsWith('MET');
       return isMicro ? 1.00 : 3.50;
+    };
+
+    const parseDateTime = (dtStr: string) => {
+      if (!dtStr) return { date: new Date().toISOString().split('T')[0], time: '09:30:00', timestamp: 0 };
+      const [dPart, tPart] = dtStr.trim().split(/\s+/);
+      let isoDate = dPart;
+      if (dPart && dPart.includes('/')) {
+        const [m, d, y] = dPart.split('/');
+        if (m && d && y) {
+          isoDate = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+        }
+      }
+      const time = tPart || '09:30:00';
+      const timestamp = new Date(`${isoDate}T${time}`).getTime() || 0;
+      return { date: isoDate, time, timestamp };
     };
 
     // Format A: Tradovate "Performance / Closed Positions" Report
@@ -404,9 +443,28 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
       const pnlIdx = headers.indexOf('pnl');
       const boughtTimeIdx = headers.indexOf('boughttimestamp');
       const soldTimeIdx = headers.indexOf('soldtimestamp');
+      const tickSizeIdx = headers.indexOf('_ticksize');
+
+      interface RawFifoFill {
+        symbol: string;
+        side: 'LONG' | 'SHORT';
+        qty: number;
+        entryPrice: number;
+        exitPrice: number;
+        grossPnL: number;
+        entryDate: string;
+        entryTime: string;
+        entryTimestamp: number;
+        exitDate: string;
+        exitTime: string;
+        exitTimestamp: number;
+        tickSize: number;
+      }
+
+      const rawFills: RawFifoFill[] = [];
 
       for (let i = 1; i < lines.length; i++) {
-        const parts = lines[i].split(',').map(p => p.replace(/['"]+/g, '').trim());
+        const parts = splitCSVLine(lines[i]);
         if (parts.length < headers.length) continue;
 
         const symbol = (symbolIdx >= 0 ? parts[symbolIdx] : 'NQ').toUpperCase();
@@ -414,63 +472,83 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
         const buyPrice = cleanNumber(parts[buyPriceIdx]);
         const sellPrice = cleanNumber(parts[sellPriceIdx]);
         const grossPnL = cleanNumber(parts[pnlIdx]);
+        const tickSize = tickSizeIdx >= 0 ? (cleanNumber(parts[tickSizeIdx]) || 0.25) : 0.25;
 
-        // Commission Calculation: $1/micro, $3.50/mini
-        const commissionRate = getCommissionRate(symbol);
-        const totalCommissions = Number((qty * commissionRate).toFixed(2));
-        const netPnL = Number((grossPnL - totalCommissions).toFixed(2));
-
-        const boughtStr = parts[boughtTimeIdx] || '';
-        const soldStr = parts[soldTimeIdx] || '';
-
-        const parseDateTime = (dtStr: string) => {
-          if (!dtStr) return { date: new Date().toISOString().split('T')[0], time: '09:30:00', timestamp: 0 };
-          const [dPart, tPart] = dtStr.split(' ');
-          let isoDate = dPart;
-          if (dPart && dPart.includes('/')) {
-            const [m, d, y] = dPart.split('/');
-            if (m && d && y) {
-              isoDate = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-            }
-          }
-          const time = tPart || '09:30:00';
-          const timestamp = new Date(`${isoDate}T${time}`).getTime() || 0;
-          return { date: isoDate, time, timestamp };
-        };
+        const boughtStr = boughtTimeIdx >= 0 ? parts[boughtTimeIdx] : '';
+        const soldStr = soldTimeIdx >= 0 ? parts[soldTimeIdx] : '';
 
         const bInfo = parseDateTime(boughtStr);
         const sInfo = parseDateTime(soldStr);
 
         // Bought first = LONG, Sold first = SHORT
         const isLong = bInfo.timestamp <= sInfo.timestamp;
-        const side = isLong ? 'LONG' : 'SHORT';
-        const entryPrice = isLong ? buyPrice : sellPrice;
-        const exitPrice = isLong ? sellPrice : buyPrice;
-        const openDate = isLong ? bInfo.date : sInfo.date;
-        const entryTime = isLong ? bInfo.time : sInfo.time;
-        const exitTime = isLong ? sInfo.time : bInfo.time;
+        const side: 'LONG' | 'SHORT' = isLong ? 'LONG' : 'SHORT';
 
-        const points = side === 'LONG' ? (exitPrice - entryPrice) : (entryPrice - exitPrice);
-        const ticks = points * 4;
+        rawFills.push({
+          symbol,
+          side,
+          qty,
+          entryPrice: isLong ? buyPrice : sellPrice,
+          exitPrice: isLong ? sellPrice : buyPrice,
+          grossPnL,
+          entryDate: isLong ? bInfo.date : sInfo.date,
+          entryTime: isLong ? bInfo.time : sInfo.time,
+          entryTimestamp: isLong ? bInfo.timestamp : sInfo.timestamp,
+          exitDate: isLong ? sInfo.date : bInfo.date,
+          exitTime: isLong ? sInfo.time : bInfo.time,
+          exitTimestamp: isLong ? sInfo.timestamp : bInfo.timestamp,
+          tickSize,
+        });
+      }
+
+      // Consolidate FIFO partial-fill rows sharing the same (symbol, side, exitDate, exitTime)
+      const groupedTrades = new Map<string, RawFifoFill[]>();
+      for (const fill of rawFills) {
+        const key = `${fill.symbol}_${fill.side}_${fill.exitDate}_${fill.exitTime}`;
+        const existing = groupedTrades.get(key) || [];
+        existing.push(fill);
+        groupedTrades.set(key, existing);
+      }
+
+      for (const fills of groupedTrades.values()) {
+        const first = fills[0];
+        const totalQty = fills.reduce((acc, f) => acc + f.qty, 0);
+        const weightedEntry = fills.reduce((acc, f) => acc + f.entryPrice * f.qty, 0) / (totalQty || 1);
+        const weightedExit = fills.reduce((acc, f) => acc + f.exitPrice * f.qty, 0) / (totalQty || 1);
+        const totalGrossPnL = Number(fills.reduce((acc, f) => acc + f.grossPnL, 0).toFixed(2));
+
+        // Earliest entry timestamp in the position
+        const earliestFill = fills.reduce((min, f) =>
+          f.entryTimestamp > 0 && (min.entryTimestamp === 0 || f.entryTimestamp < min.entryTimestamp) ? f : min
+        , first);
+
+        const commissionRate = getCommissionRate(first.symbol);
+        const totalCommissions = Number((totalQty * commissionRate).toFixed(2));
+        const netPnL = Number((totalGrossPnL - totalCommissions).toFixed(2));
+
+        const points = first.side === 'LONG' ? (weightedExit - weightedEntry) : (weightedEntry - weightedExit);
+        const ticksPerPoint = first.tickSize > 0 ? Math.round(1 / first.tickSize) : 4;
+        const ticks = points * ticksPerPoint;
 
         parsedRows.push({
-          symbol,
-          openDate,
-          entryTime,
-          exitTime,
-          side: side as 'LONG' | 'SHORT',
-          contractsTraded: qty,
-          entryPrice,
-          exitPrice,
+          symbol: first.symbol,
+          openDate: earliestFill.entryDate,
+          entryTime: earliestFill.entryTime,
+          exitTime: first.exitTime,
+          side: first.side,
+          contractsTraded: totalQty,
+          entryPrice: Number(weightedEntry.toFixed(2)),
+          exitPrice: Number(weightedExit.toFixed(2)),
           netPnL,
-          grossPnL,
+          grossPnL: totalGrossPnL,
           commissions: totalCommissions,
           points: Number(points.toFixed(2)),
           ticks: Number(ticks.toFixed(2)),
-          ticksPerContract: 4,
+          ticksPerContract: ticksPerPoint,
           status: netPnL > 0 ? 'WIN' : netPnL < 0 ? 'LOSS' : 'BE'
         });
       }
+
       return parsedRows;
     }
 
@@ -483,7 +561,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     const timeIdx = headers.findIndex(h => (h === 'time' || h === 'date' || h === 'timestamp' || h === 'filltime') && !h.startsWith('_'));
 
     for (let i = 1; i < lines.length; i++) {
-      const parts = lines[i].split(',').map(p => p.replace(/['"]+/g, '').trim());
+      const parts = splitCSVLine(lines[i]);
       if (parts.length < headers.length) continue;
 
       const symbol = (symbolIdx >= 0 ? parts[symbolIdx] : 'NQ').toUpperCase();
@@ -575,7 +653,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
           commissions: t.commissions || 0,
           points: t.points || 0,
           ticks: t.ticks || 0,
-          ticks_per_contract: 4,
+          ticks_per_contract: t.ticksPerContract || 4,
           status: t.status || 'BE',
           entry_time: t.entryTime,
           exit_time: t.exitTime,
@@ -603,7 +681,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
           commissions: tradePayload.commissions,
           points: tradePayload.points,
           ticks: tradePayload.ticks,
-          ticksPerContract: 4,
+          ticksPerContract: tradePayload.ticks_per_contract,
           status: tradePayload.status as any,
           entryTime: tradePayload.entry_time,
           exitTime: tradePayload.exit_time,
@@ -628,7 +706,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
       setUploadStatus({
         accountId: account.id,
         status: 'success',
-        message: `Imported ${savedCount} trades into Leader ${account.name} & cloned to follower accounts in group '${account.groupName}'!`
+        message: `Imported ${savedCount} trade${savedCount === 1 ? '' : 's'} into Leader ${account.name} & cloned to follower accounts in group '${account.groupName}'!`
       });
 
       window.dispatchEvent(new CustomEvent('account-filter-changed'));
