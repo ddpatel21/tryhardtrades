@@ -393,7 +393,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     return result;
   };
 
-  // Robust Tradovate CSV Parser with Quote-Safe Splitting, FIFO Fill Consolidation & Fee Rates ($1/micro, $3.50/mini)
+  // Robust Tradovate CSV Parser with Quote-Safe Splitting, Entry-Time FIFO Consolidation & Fee Rates ($1/micro, $3.50/mini)
   const parseTradovateCSV = (csvText: string): Partial<TradeItem>[] => {
     const cleanedText = csvText.replace(/^\uFEFF/, '');
     const lines = cleanedText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -501,10 +501,10 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
         });
       }
 
-      // Consolidate FIFO partial-fill rows sharing the same (symbol, side, exitDate, exitTime)
+      // Consolidate FIFO partial-fill rows sharing the same entry timestamp (symbol + side + entryDate + entryTime)
       const groupedTrades = new Map<string, RawFifoFill[]>();
       for (const fill of rawFills) {
-        const key = `${fill.symbol}_${fill.side}_${fill.exitDate}_${fill.exitTime}`;
+        const key = `${fill.symbol}_${fill.side}_${fill.entryDate}_${fill.entryTime}`;
         const existing = groupedTrades.get(key) || [];
         existing.push(fill);
         groupedTrades.set(key, existing);
@@ -517,9 +517,9 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
         const weightedExit = fills.reduce((acc, f) => acc + f.exitPrice * f.qty, 0) / (totalQty || 1);
         const totalGrossPnL = Number(fills.reduce((acc, f) => acc + f.grossPnL, 0).toFixed(2));
 
-        // Earliest entry timestamp in the position
-        const earliestFill = fills.reduce((min, f) =>
-          f.entryTimestamp > 0 && (min.entryTimestamp === 0 || f.entryTimestamp < min.entryTimestamp) ? f : min
+        // Latest exit timestamp for this entry
+        const latestExitFill = fills.reduce((max, f) =>
+          f.exitTimestamp > max.exitTimestamp ? f : max
         , first);
 
         const commissionRate = getCommissionRate(first.symbol);
@@ -532,9 +532,9 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
 
         parsedRows.push({
           symbol: first.symbol,
-          openDate: earliestFill.entryDate,
-          entryTime: earliestFill.entryTime,
-          exitTime: first.exitTime,
+          openDate: first.entryDate,
+          entryTime: first.entryTime,
+          exitTime: latestExitFill.exitTime,
           side: first.side,
           contractsTraded: totalQty,
           entryPrice: Number(weightedEntry.toFixed(2)),
