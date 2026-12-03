@@ -1167,7 +1167,7 @@ export default function DashboardPage() {
                 <div className="space-y-1 text-[9.5px] text-slate-700 leading-relaxed font-medium">
                   <p>• Data ingested directly from signed broker statement exports (Tradovate Performance Records).</p>
                   <p>• Group account duplication reflects verified mirrored follower allocations with strictly de-duplicated account registers.</p>
-                  <p>• Round-turn commission schedule standard: $1.00/contract for micros and $3.50/contract for standard contracts.</p>
+                  <p>• Round-turn commission schedule standard: $1.00/contract for micros, $3.10/contract for NQ, and $3.50/contract for ES/standard contracts.</p>
                 </div>
               </div>
             </div>

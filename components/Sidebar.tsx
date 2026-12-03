@@ -430,10 +430,22 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
       return parseFloat(cleaned) || 0;
     };
 
+    const normalizeFuturesSymbol = (rawSym: string): string => {
+      const upper = (rawSym || 'NQ').toUpperCase().trim();
+      // Strip CME futures month code + 1-2 digit year suffix (e.g. NQZ6 -> NQ, MNQH26 -> MNQ, ESU6 -> ES)
+      const stripped = upper.replace(/[FGHJKMNQUVXZ]\d{1,2}$/, '');
+      return stripped || upper;
+    };
+
     const getCommissionRate = (sym: string): number => {
       const upper = sym.toUpperCase().trim();
+      // Micros (MNQ, MES, MYM, MRTY, MCL, MGC, MSI)
       const isMicro = upper.startsWith('M') && upper.length >= 4 && !upper.startsWith('MET');
-      return isMicro ? 1.00 : 3.50;
+      if (isMicro) return 1.00;
+      // E-mini Nasdaq (NQ)
+      if (upper === 'NQ' || upper.startsWith('NQ')) return 3.10;
+      // E-mini S&P 500 (ES) and other standard contracts
+      return 3.50;
     };
 
     const parseDateTime = (dtStr: string) => {
@@ -486,7 +498,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
         const parts = splitCSVLine(lines[i]);
         if (parts.length < headers.length) continue;
 
-        const symbol = (symbolIdx >= 0 ? parts[symbolIdx] : 'NQ').toUpperCase();
+        const symbol = normalizeFuturesSymbol(symbolIdx >= 0 ? parts[symbolIdx] : 'NQ');
         const qty = cleanNumber(parts[qtyIdx]) || 1;
         const buyPrice = cleanNumber(parts[buyPriceIdx]);
         const sellPrice = cleanNumber(parts[sellPriceIdx]);
@@ -614,7 +626,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
       const parts = splitCSVLine(lines[i]);
       if (parts.length < headers.length) continue;
 
-      const symbol = (symbolIdx >= 0 ? parts[symbolIdx] : 'NQ').toUpperCase();
+      const symbol = normalizeFuturesSymbol(symbolIdx >= 0 ? parts[symbolIdx] : 'NQ');
       const sideRaw = sideIdx >= 0 ? parts[sideIdx].toUpperCase() : 'BUY';
       const side = sideRaw.includes('B') ? 'LONG' : 'SHORT';
       const qty = cleanNumber(parts[qtyIdx]) || 1;
