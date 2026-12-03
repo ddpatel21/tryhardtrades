@@ -239,11 +239,19 @@ export default function DashboardPage() {
       uniqueAccounts: Set<string>;
     }> = {};
 
-    scopedTrades.forEach(trade => {
-      const clusterKey = trade.leaderTradeId || trade.leader_trade_id 
-        ? `leader_${trade.leaderTradeId || trade.leader_trade_id}`
+    // Sort so leader trades (without leaderTradeId) are visited first, then follower copies attach via leaderTradeId
+    const orderedTrades = [...scopedTrades].sort((a, b) => {
+      const aHasLeader = a.leaderTradeId || a.leader_trade_id ? 1 : 0;
+      const bHasLeader = b.leaderTradeId || b.leader_trade_id ? 1 : 0;
+      return aHasLeader - bHasLeader;
+    });
+
+    orderedTrades.forEach(trade => {
+      const lId = trade.leaderTradeId || trade.leader_trade_id;
+      const clusterKey = lId
+        ? `leader_${lId}`
         : (trade.openDate && trade.entryTime && trade.symbol)
-        ? `exec_${trade.openDate}_${trade.entryTime}_${trade.symbol}_${trade.side}`
+        ? `exec_${trade.openDate}_${trade.entryTime}_${trade.symbol}_${trade.side}_${trade.entryPrice}_${trade.exitPrice}_${trade.contractsTraded}`
         : `trade_${trade.id}`;
 
       if (!clusters[clusterKey]) {
@@ -326,7 +334,6 @@ export default function DashboardPage() {
   const currentAccountObj = activeAccounts.find(a => a.name === activeFilterSelection.name);
   const baselineAccountSize = currentAccountObj?.balance ? Number(currentAccountObj.balance) : 0;
 
-  // Target Goal ($): supports direct P&L delta (e.g. 3000) or full target balance (e.g. 53000 on 50k account)
   let targetPnL: number | null = null;
   if (targetInput.trim() && targetInput.trim() !== '-') {
     const rawT = parseFloat(targetInput);
@@ -339,8 +346,6 @@ export default function DashboardPage() {
     }
   }
 
-  // Min Floor ($): supports negative loss limit (-2500), zero (0), or positive locked trailing floor (+250, +1000)
-  // Also converts full balance floor (e.g. 50250 on a 50000 account -> +250)
   let drawdownPnL: number | null = null;
   if (drawdownInput.trim() && drawdownInput.trim() !== '-') {
     const rawD = parseFloat(drawdownInput);

@@ -57,6 +57,25 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [showArchivedSection, setShowArchivedSection] = useState(false);
 
+  // Import mode setting: 'raw' (every individual fill row) vs 'combine' (merge partial fills sharing entry timestamp)
+  const [importMode, setImportMode] = useState<'raw' | 'combine'>('raw');
+
+  useEffect(() => {
+    try {
+      const savedMode = localStorage.getItem('tryhard_import_mode');
+      if (savedMode === 'raw' || savedMode === 'combine') {
+        setImportMode(savedMode);
+      }
+    } catch {}
+  }, []);
+
+  const handleImportModeChange = (mode: 'raw' | 'combine') => {
+    setImportMode(mode);
+    try {
+      localStorage.setItem('tryhard_import_mode', mode);
+    } catch {}
+  };
+
   const getLocalArchivedGroups = (): Set<string> => {
     try {
       const raw = localStorage.getItem('tryhard_archived_groups');
@@ -393,8 +412,8 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     return result;
   };
 
-  // Robust Tradovate CSV Parser with Quote-Safe Splitting, Entry-Time FIFO Consolidation & Fee Rates ($1/micro, $3.50/mini)
-  const parseTradovateCSV = (csvText: string): Partial<TradeItem>[] => {
+  // Robust Tradovate CSV Parser supporting both 'raw' (all execution rows) and 'combine' (merged by entry time)
+  const parseTradovateCSV = (csvText: string, mode: 'raw' | 'combine'): Partial<TradeItem>[] => {
     const cleanedText = csvText.replace(/^\uFEFF/, '');
     const lines = cleanedText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (lines.length < 2) return [];
@@ -501,7 +520,39 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
         });
       }
 
-      // Consolidate FIFO partial-fill rows sharing the same entry timestamp (symbol + side + entryDate + entryTime)
+      // MODE 1: RAW EXECUTION ROWS (Every individual fill row preserved with exact fill prices)
+      if (mode === 'raw') {
+        for (const fill of rawFills) {
+          const commissionRate = getCommissionRate(fill.symbol);
+          const totalCommissions = Number((fill.qty * commissionRate).toFixed(2));
+          const netPnL = Number((fill.grossPnL - totalCommissions).toFixed(2));
+
+          const points = fill.side === 'LONG' ? (fill.exitPrice - fill.entryPrice) : (fill.entryPrice - fill.exitPrice);
+          const ticksPerPoint = fill.tickSize > 0 ? Math.round(1 / fill.tickSize) : 4;
+          const ticks = points * ticksPerPoint;
+
+          parsedRows.push({
+            symbol: fill.symbol,
+            openDate: fill.entryDate,
+            entryTime: fill.entryTime,
+            exitTime: fill.exitTime,
+            side: fill.side,
+            contractsTraded: fill.qty,
+            entryPrice: fill.entryPrice,
+            exitPrice: fill.exitPrice,
+            netPnL,
+            grossPnL: fill.grossPnL,
+            commissions: totalCommissions,
+            points: Number(points.toFixed(2)),
+            ticks: Number(ticks.toFixed(2)),
+            ticksPerContract: ticksPerPoint,
+            status: netPnL > 0 ? 'WIN' : netPnL < 0 ? 'LOSS' : 'BE'
+          });
+        }
+        return parsedRows;
+      }
+
+      // MODE 2: AUTO-COMBINE BY ENTRY TIME (Consolidate FIFO partial fills sharing entry timestamp)
       const groupedTrades = new Map<string, RawFifoFill[]>();
       for (const fill of rawFills) {
         const key = `${fill.symbol}_${fill.side}_${fill.entryDate}_${fill.entryTime}`;
@@ -517,7 +568,6 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
         const weightedExit = fills.reduce((acc, f) => acc + f.exitPrice * f.qty, 0) / (totalQty || 1);
         const totalGrossPnL = Number(fills.reduce((acc, f) => acc + f.grossPnL, 0).toFixed(2));
 
-        // Latest exit timestamp for this entry
         const latestExitFill = fills.reduce((max, f) =>
           f.exitTimestamp > max.exitTimestamp ? f : max
         , first);
@@ -621,12 +671,12 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
     setUploadStatus({
       accountId: account.id,
       status: 'parsing',
-      message: `Parsing Tradovate file for Leader account ${account.name}...`
+      message: `Parsing Tradovate file (${importMode === 'raw' ? 'Raw Fills' : 'Auto-Combined'}) for Leader account ${account.name}...`
     });
 
     try {
       const text = await file.text();
-      const parsedTrades = parseTradovateCSV(text);
+      const parsedTrades = parseTradovateCSV(text, importMode);
 
       if (parsedTrades.length === 0) {
         setUploadStatus({
@@ -661,7 +711,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
           account_group: account.groupName,
         };
 
-        let insertedId: number = Date.now() + Math.floor(Math.random() * 1000);
+        let insertedId: number = Date.now() + Math.floor(Math.random() * 100000) + savedCount;
 
         try {
           const { data } = await supabase.from('trades').insert(tradePayload).select('id').single();
@@ -706,7 +756,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
       setUploadStatus({
         accountId: account.id,
         status: 'success',
-        message: `Imported ${savedCount} trade${savedCount === 1 ? '' : 's'} into Leader ${account.name} & cloned to follower accounts in group '${account.groupName}'!`
+        message: `Imported ${savedCount} ${importMode === 'raw' ? 'raw execution' : 'combined'} row${savedCount === 1 ? '' : 's'} into Leader ${account.name} & cloned to group '${account.groupName}'!`
       });
 
       window.dispatchEvent(new CustomEvent('account-filter-changed'));
@@ -1164,7 +1214,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
 
       </aside>
 
-      {/* ACCOUNT MANAGER DRAWER WITH LEADER STAR, ARCHIVING & TRADOVATE DROPZONES */}
+      {/* ACCOUNT MANAGER DRAWER WITH LEADER STAR, IMPORT MODE TOGGLE, ARCHIVING & DROPZONES */}
       {isAccountManagerOpen && (
         <div 
           onClick={() => {
@@ -1179,7 +1229,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
             className="w-full max-w-lg bg-white h-full shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200"
           >
             
-            <div className="space-y-6 overflow-y-auto flex-1 pr-1">
+            <div className="space-y-5 overflow-y-auto flex-1 pr-1">
               <div className="flex items-center justify-between border-b border-slate-100 pb-4">
                 <div>
                   <h2 className="text-base font-black text-slate-900">Account Manager</h2>
@@ -1195,6 +1245,42 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
                 >
                   ✕
                 </button>
+              </div>
+
+              {/* Statement Import Mode Toggle (Raw Execution Rows vs Auto-Combine Fills) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black text-slate-700 uppercase tracking-wider">
+                    Statement Import Mode
+                  </span>
+                  <span className="text-[9px] font-bold text-slate-400">
+                    {importMode === 'raw' ? 'Shows all individual fill rows' : 'Averages fills sharing entry time'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-200/70 p-1 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => handleImportModeChange('raw')}
+                    className={`py-1.5 px-2.5 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                      importMode === 'raw'
+                        ? 'bg-white text-[#ec3044] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Raw Execution Rows
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleImportModeChange('combine')}
+                    className={`py-1.5 px-2.5 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                      importMode === 'combine'
+                        ? 'bg-white text-[#ec3044] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Auto-Combine Fills
+                  </button>
+                </div>
               </div>
 
               {/* Upload Notification Banner */}
@@ -1600,7 +1686,7 @@ export default function Sidebar({ children, onOpenAddTrade }: SidebarLayoutProps
                                       <span className="text-xs font-black">Drop Leader Statement (<span className="text-[#ec3044]">Tradovate</span>)</span>
                                     </div>
                                     <span className="text-[9px] text-amber-700 font-bold mt-0.5">
-                                      ⭐ Leader: Automatically copies trades across all follower accounts in {groupName}
+                                      ⭐ Leader ({importMode === 'raw' ? 'Raw Rows' : 'Auto-Combine'}): Copies to all followers in {groupName}
                                     </span>
                                   </div>
                                 ) : (
