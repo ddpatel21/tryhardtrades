@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Sidebar from '@/components/Sidebar';
 import AddTradeModal from '@/components/AddTradeModal';
-import PasswordLock from '@/components/PasswordLock';
+import AuthGate from '@/components/AuthGate';
 import './globals.css';
 
 export default function RootLayout({
@@ -25,7 +25,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="bg-[#F8F9FD] antialiased text-slate-800">
-        <PasswordLock>
+        <AuthGate>
           <div className="flex min-h-screen">
             <Sidebar onOpenAddTrade={() => setIsAddTradeOpen(true)} />
             
@@ -42,7 +42,7 @@ export default function RootLayout({
             isOpen={isAddTradeOpen}
             onClose={() => setIsAddTradeOpen(false)}
           />
-        </PasswordLock>
+        </AuthGate>
       </body>
     </html>
   );
