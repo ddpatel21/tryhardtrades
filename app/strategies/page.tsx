@@ -1,547 +1,773 @@
 'use client';
 
-import React, { useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, StrategyItem, RuleGroup } from '@/lib/db';
-import ColorGridPicker from '@/components/ColorGridPicker';
+import React, { useState, useEffect, useRef } from 'react';
+import { db } from '@/lib/db';
+import { cloudDb } from '@/lib/cloudDb';
+import { useParams, useRouter } from 'next/navigation';
 import { 
-  Plus, 
-  Trash2, 
-  Edit3, 
-  BookOpen, 
-  X, 
+  ArrowLeft,
+  Calendar,
+  Clock,
+  Edit3,
+  Check,
   Sparkles,
-  Tag,
-  AlertTriangle,
-  Layers
+  ArrowUpRight,
+  ArrowDownRight,
+  Plus,
+  Save,
+  X,
+  Wallet
 } from 'lucide-react';
 
-export default function StrategiesAndTagsPage() {
-  const [activeTab, setActiveTab] = useState<'strategies' | 'setups' | 'mistakes'>('strategies');
+const SYMBOL_OPTIONS = [
+  { value: 'MES', label: 'MES ($5/pt)', tickSize: 0.25, tickValue: 1.25, multiplier: 5 },
+  { value: 'ES', label: 'ES ($50/pt)', tickSize: 0.25, tickValue: 12.50, multiplier: 50 },
+  { value: 'MNQ', label: 'MNQ ($2/pt)', tickSize: 0.25, tickValue: 0.50, multiplier: 2 },
+  { value: 'NQ', label: 'NQ ($20/pt)', tickSize: 0.25, tickValue: 5.00, multiplier: 20 },
+];
 
-  const strategies = useLiveQuery(() => db.strategies.toArray()) || [];
-  const setups = useLiveQuery(() => db.setups.toArray()) || [];
-  const mistakes = useLiveQuery(() => db.mistakes.toArray()) || [];
+const getContractSpecs = (symbolStr: string = '') => {
+  const sym = symbolStr.toUpperCase();
+  const matched = SYMBOL_OPTIONS.find(opt => sym.includes(opt.value));
+  return matched || { value: 'MES', label: 'MES ($5/pt)', tickSize: 0.25, tickValue: 1.25, multiplier: 5 };
+};
 
-  const [isStratModalOpen, setIsStratModalOpen] = useState(false);
-  const [editingStratId, setEditingStratId] = useState<number | null>(null);
-  const [stratName, setStratName] = useState('');
-  const [stratDesc, setStratDesc] = useState('');
-  const [stratColor, setStratColor] = useState('#ec3044');
-  const [ruleGroups, setRuleGroups] = useState<RuleGroup[]>([
-    {
-      id: 'group_1',
-      title: 'Entry Criteria',
-      rules: [{ id: 'rule_1', text: '', condition: 'Always' }]
-    }
-  ]);
+const getTradingViewSymbol = (symbolStr: string = '') => {
+  const sym = symbolStr.toUpperCase();
+  if (sym.includes('MES') || sym.includes('ES')) return 'CAPITALCOM:US500';
+  if (sym.includes('MNQ') || sym.includes('NQ')) return 'CAPITALCOM:US100';
+  if (sym.includes('MYM') || sym.includes('YM')) return 'CAPITALCOM:US300';
+  if (sym.includes('MCL') || sym.includes('CL')) return 'TVC:USOIL';
+  if (sym.includes('MGC') || sym.includes('GC')) return 'TVC:GOLD';
+  return 'AMEX:SPY';
+};
 
-  const [isTagModalOpen, setIsTagModalOpen] = useState(false);
-  const [tagType, setTagType] = useState<'setup' | 'mistake'>('setup');
-  const [editingTagId, setEditingTagId] = useState<number | null>(null);
-  const [tagName, setTagName] = useState('');
-
-  const resetStratForm = () => {
-    setStratName('');
-    setStratDesc('');
-    setStratColor('#ec3044');
-    setEditingStratId(null);
-    setRuleGroups([{
-      id: 'group_1',
-      title: 'Entry Criteria',
-      rules: [{ id: 'rule_1', text: '', condition: 'Always' }]
-    }]);
+const calculateDuration = (startTime: string, endTime: string) => {
+  if (!startTime || !endTime) return '--';
+  
+  const parseSeconds = (t: string) => {
+    const clean = t.replace(/\u202f/g, ' ').trim();
+    const [time, modifier] = clean.split(' ');
+    if (!time) return 0;
+    let [h, m, s] = time.split(':').map(Number);
+    if (modifier === 'PM' && h < 12) h += 12;
+    if (modifier === 'AM' && h === 12) h = 0;
+    return (h || 0) * 3600 + (m || 0) * 60 + (s || 0);
   };
 
-  const handleOpenNewStrat = () => {
-    resetStratForm();
-    setIsStratModalOpen(true);
-  };
+  const diffSec = parseSeconds(endTime) - parseSeconds(startTime);
+  if (diffSec <= 0) return 'Instant';
 
-  const handleOpenEditStrat = (strat: StrategyItem) => {
-    setEditingStratId(strat.id || null);
-    setStratName(strat.name);
-    setStratDesc(strat.description || '');
-    setStratColor(strat.color || '#ec3044');
-    setRuleGroups(strat.ruleGroups && strat.ruleGroups.length > 0 ? strat.ruleGroups : [{
-      id: 'group_1',
-      title: 'Entry Criteria',
-      rules: [{ id: 'rule_1', text: '', condition: 'Always' }]
-    }]);
-    setIsStratModalOpen(true);
-  };
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+};
 
-  const handleOpenNewTag = (type: 'setup' | 'mistake') => {
-    setTagType(type);
-    setEditingTagId(null);
-    setTagName('');
-    setIsTagModalOpen(true);
-  };
+function TradeZellaLightChart({ symbol }: { symbol: string }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const tvSymbol = getTradingViewSymbol(symbol);
 
-  const handleOpenEditTag = (item: { id?: number; name: string }, type: 'setup' | 'mistake') => {
-    setTagType(type);
-    setEditingTagId(item.id || null);
-    setTagName(item.name);
-    setIsTagModalOpen(true);
-  };
+  useEffect(() => {
+    if (!containerRef.current) return;
+    containerRef.current.innerHTML = '';
 
-  const handleDeleteStrategy = async (id: number) => {
-    if (confirm('Are you sure you want to delete this strategy?')) {
-      await db.strategies.delete(id);
-    }
-  };
-
-  const handleDeleteTag = async (id: number, type: 'setup' | 'mistake') => {
-    if (confirm(`Are you sure you want to delete this ${type} tag?`)) {
-      if (type === 'setup') await db.setups.delete(id);
-      else await db.mistakes.delete(id);
-    }
-  };
-
-  const handleAddRuleGroup = () => {
-    setRuleGroups([...ruleGroups, {
-      id: `group_${Date.now()}`,
-      title: 'New Rule Group',
-      rules: [{ id: `rule_${Date.now()}`, text: '', condition: 'Always' }]
-    }]);
-  };
-
-  const handleRemoveRuleGroup = (groupId: string) => {
-    setRuleGroups(ruleGroups.filter(g => g.id !== groupId));
-  };
-
-  const handleGroupTitleChange = (groupId: string, title: string) => {
-    setRuleGroups(ruleGroups.map(g => g.id === groupId ? { ...g, title } : g));
-  };
-
-  const handleAddRule = (groupId: string) => {
-    setRuleGroups(ruleGroups.map(g => {
-      if (g.id === groupId) {
-        return {
-          ...g,
-          rules: [...g.rules, { id: `rule_${Date.now()}`, text: '', condition: 'Always' }]
-        };
+    const script = document.createElement('script');
+    script.src = 'https://s3.tradingview.com/tv.js';
+    script.type = 'text/javascript';
+    script.async = true;
+    script.onload = () => {
+      if (typeof (window as any).TradingView !== 'undefined') {
+        new (window as any).TradingView.widget({
+          autosize: true,
+          symbol: tvSymbol,
+          interval: '1',
+          timezone: 'America/New_York',
+          theme: 'light',
+          style: '1',
+          locale: 'en',
+          toolbar_bg: '#ffffff',
+          enable_publishing: false,
+          allow_symbol_change: true,
+          save_image: false,
+          container_id: containerRef.current?.id,
+        });
       }
-      return g;
-    }));
-  };
-
-  const handleRemoveRule = (groupId: string, ruleId: string) => {
-    setRuleGroups(ruleGroups.map(g => {
-      if (g.id === groupId) {
-        return { ...g, rules: g.rules.filter(r => r.id !== ruleId) };
-      }
-      return g;
-    }));
-  };
-
-  const handleRuleTextChange = (groupId: string, ruleId: string, text: string) => {
-    setRuleGroups(ruleGroups.map(g => {
-      if (g.id === groupId) {
-        return {
-          ...g,
-          rules: g.rules.map(r => r.id === ruleId ? { ...r, text } : r)
-        };
-      }
-      return g;
-    }));
-  };
-
-  const handleRuleConditionChange = (groupId: string, ruleId: string, condition: 'Always' | 'Optional' | 'Market Context') => {
-    setRuleGroups(ruleGroups.map(g => {
-      if (g.id === groupId) {
-        return {
-          ...g,
-          rules: g.rules.map(r => r.id === ruleId ? { ...r, condition } : r)
-        };
-      }
-      return g;
-    }));
-  };
-
-  const handleSaveStrategy = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!stratName.trim()) return;
-
-    const payload: StrategyItem = {
-      name: stratName.trim(),
-      description: stratDesc,
-      color: stratColor,
-      ruleGroups
     };
-
-    if (editingStratId) {
-      await db.strategies.update(editingStratId, payload);
-    } else {
-      await db.strategies.put(payload);
-    }
-
-    setIsStratModalOpen(false);
-    resetStratForm();
-  };
-
-  const handleSaveTag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!tagName.trim()) return;
-
-    if (tagType === 'setup') {
-      if (editingTagId) await db.setups.update(editingTagId, { name: tagName.trim() });
-      else await db.setups.put({ name: tagName.trim() });
-    } else {
-      if (editingTagId) await db.mistakes.update(editingTagId, { name: tagName.trim() });
-      else await db.mistakes.put({ name: tagName.trim() });
-    }
-
-    setIsTagModalOpen(false);
-    setTagName('');
-  };
+    containerRef.current.appendChild(script);
+  }, [symbol, tvSymbol]);
 
   return (
-    <div className="p-6 lg:p-8 bg-[#F8F9FD] min-h-screen text-slate-800 font-sans">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
-            <Layers className="w-6 h-6 text-[#ec3044]" /> Strategies & Playbook Tags
-          </h1>
-          <p className="text-xs text-slate-400 mt-0.5">Manage strategies, entry criteria, setup confluences, and execution mistakes</p>
-        </div>
+    <div className="w-full h-[520px] bg-white rounded-b-2xl overflow-hidden border-t border-slate-100">
+      <div id={`tv_chart_light_${symbol}`} ref={containerRef} className="w-full h-full" />
+    </div>
+  );
+}
 
-        {activeTab === 'strategies' ? (
-          <button 
-            onClick={handleOpenNewStrat} 
-            className="flex items-center gap-2 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold px-4 py-2.5 rounded-xl text-xs shadow-md transition"
-          >
-            <Plus className="w-4 h-4" /> New Strategy
-          </button>
-        ) : (
-          <button 
-            onClick={() => handleOpenNewTag(activeTab === 'setups' ? 'setup' : 'mistake')} 
-            className="flex items-center gap-2 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold px-4 py-2.5 rounded-xl text-xs shadow-md transition"
-          >
-            <Plus className="w-4 h-4" /> New {activeTab === 'setups' ? 'Setup Tag' : 'Mistake Tag'}
-          </button>
-        )}
+export default function SingleTradeDetail() {
+  const params = useParams();
+  const router = useRouter();
+  const tradeId = params.id as string;
+
+  const [trade, setTrade] = useState<any>(null);
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [savedStrategies, setSavedStrategies] = useState<any[]>([]);
+  const [savedSetups, setSavedSetups] = useState<any[]>([]);
+  const [savedMistakes, setSavedMistakes] = useState<any[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  const fetchTradeData = async () => {
+    setIsLoading(true);
+    try {
+      const allTrades = await cloudDb.getTrades();
+      const found = allTrades.find(t => String(t.id) === String(tradeId));
+      setTrade(found || null);
+
+      const accs = await cloudDb.getAccounts();
+      const strats = await db.strategies.toArray();
+      const setupsList = await db.setups.toArray();
+      const mistakesList = await db.mistakes.toArray();
+
+      setAccounts(accs);
+      setSavedStrategies(strats);
+      setSavedSetups(setupsList);
+      setSavedMistakes(mistakesList);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchTradeData();
+  }, [tradeId]);
+
+  const [leftTab, setLeftTab] = useState<'Stats' | 'Strategy' | 'Executions'>('Stats');
+  const [rightTab, setRightTab] = useState<'Chart' | 'Notes'>('Chart');
+
+  const [isEditingTradeDetails, setIsEditingTradeDetails] = useState(false);
+  const [editSymbol, setEditSymbol] = useState('');
+  const [editOpenDate, setEditOpenDate] = useState('');
+  const [editSide, setEditSide] = useState<'LONG' | 'SHORT'>('SHORT');
+  const [editContracts, setEditContracts] = useState('1');
+  const [editEntryPrice, setEditEntryPrice] = useState('');
+  const [editExitPrice, setEditExitPrice] = useState('');
+  const [editEntryTime, setEditEntryTime] = useState('');
+  const [editExitTime, setEditExitTime] = useState('');
+  const [editCommissions, setEditCommissions] = useState('2.50');
+  const [editAccount, setEditAccount] = useState('');
+
+  const [isEditingTags, setIsEditingTags] = useState(false);
+  const [selectedStrat, setSelectedStrat] = useState('');
+  const [selectedSetup, setSelectedSetup] = useState('');
+  const [selectedMistake, setSelectedMistake] = useState('');
+
+  const [activeNewModalType, setActiveNewModalType] = useState<'strategy' | 'setup' | 'mistake' | null>(null);
+  const [newModalInputVal, setNewModalInputVal] = useState('');
+
+  const [isEditingNotes, setIsEditingNotes] = useState(false);
+  const [editedNotes, setEditedNotes] = useState('');
+
+  useEffect(() => {
+    if (trade) {
+      if (trade.notes) setEditedNotes(trade.notes);
+      setSelectedStrat(trade.strategy || '');
+      setSelectedSetup(trade.setupTag || '');
+      setSelectedMistake(trade.mistakeTag || '');
+
+      setEditSymbol(trade.symbol || 'MES');
+      setEditOpenDate(trade.openDate || '');
+      setEditSide(trade.side || 'SHORT');
+      setEditContracts(String(trade.contractsTraded || 1));
+      setEditEntryPrice(String(trade.entryPrice || ''));
+      setEditExitPrice(String(trade.exitPrice || ''));
+      setEditEntryTime(trade.entryTime || '');
+      setEditExitTime(trade.exitTime || '');
+      setEditCommissions(String(trade.commissions || 2.50));
+      setEditAccount(trade.account || '');
+    }
+  }, [trade]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveNewModalType(null);
+        setNewModalInputVal('');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  if (isLoading) {
+    return (
+      <div className="p-8 bg-[#F8F9FD] min-h-screen flex items-center justify-center">
+        <div className="text-slate-400 text-sm">Loading trade...</div>
       </div>
+    );
+  }
 
-      <div className="flex border-b border-slate-200/80 mb-6 gap-1">
-        {[
-          { id: 'strategies' as const, label: `Playbook Strategies (${strategies.length})`, icon: BookOpen },
-          { id: 'setups' as const, label: `Setup Tags (${setups.length})`, icon: Tag },
-          { id: 'mistakes' as const, label: `Mistake Tags (${mistakes.length})`, icon: AlertTriangle },
-        ].map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={`pb-3 px-4 text-xs font-bold transition flex items-center gap-2 border-b-2 ${
-              activeTab === tab.id 
-                ? 'border-[#ec3044] text-[#ec3044]' 
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <tab.icon className="w-4 h-4" /> {tab.label}
+  if (!trade) {
+    return (
+      <div className="p-8 bg-[#F8F9FD] min-h-screen text-slate-800 flex flex-col items-center justify-center">
+        <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center shadow-sm">
+          <h2 className="text-lg font-bold text-slate-900 mb-2">Trade Not Found</h2>
+          <p className="text-xs text-slate-500 mb-4">This trade ID does not exist in your cloud database.</p>
+          <button onClick={() => router.push('/trade-view')} className="px-4 py-2.5 bg-[#ec3044] hover:bg-[#d4283b] text-white text-xs font-bold rounded-xl">
+            Back to Trade View
           </button>
-        ))}
+        </div>
       </div>
+    );
+  }
 
-      {activeTab === 'strategies' && (
-        <>
-          {strategies.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center max-w-lg mx-auto shadow-sm">
-              <BookOpen className="w-12 h-12 text-[#ec3044]/40 mx-auto mb-3" />
-              <h3 className="text-base font-bold text-slate-900 mb-1">No Strategies Created Yet</h3>
-              <p className="text-xs text-slate-400 mb-5">Define your playbook setups and entry criteria so you stay disciplined on every trade execution.</p>
-              <button onClick={handleOpenNewStrat} className="px-4 py-2.5 bg-[#ec3044] hover:bg-[#d4283b] text-white text-xs font-bold rounded-xl shadow-md">
-                + Create Your First Strategy
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {strategies.map((strat) => (
-                <div key={strat.id} className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm hover:shadow-md transition space-y-4">
-                  <div className="flex justify-between items-start">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-4 h-4 rounded-full border border-black/10" style={{ backgroundColor: strat.color || '#ec3044' }} />
-                      <h3 className="font-extrabold text-slate-900 text-base">{strat.name}</h3>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <button onClick={() => handleOpenEditStrat(strat)} className="p-1.5 text-slate-400 hover:text-[#ec3044] rounded-lg">
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                      <button onClick={() => handleDeleteStrategy(strat.id!)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+  const isWin = trade.status === 'WIN' || trade.netPnL >= 0;
+  const durationStr = calculateDuration(trade.entryTime, trade.exitTime);
 
-                  {strat.description && (
-                    <p className="text-xs text-slate-500 leading-relaxed line-clamp-2">{strat.description}</p>
-                  )}
+  const handleQuickAssignAccount = async (accountName: string) => {
+    const matchedAcc = accounts.find(a => a.name === accountName);
+    const { supabase } = await import('@/lib/supabase');
+    await supabase.from('trades').update({
+      account: accountName || null,
+      account_group: matchedAcc ? matchedAcc.groupName : null
+    }).eq('id', tradeId);
+    fetchTradeData();
+  };
 
-                  <div className="space-y-3 border-t border-slate-100 pt-3">
-                    {strat.ruleGroups?.map((group) => (
-                      <div key={group.id} className="space-y-1.5">
-                        <p className="text-[10px] font-bold text-[#ec3044] uppercase tracking-wider">{group.title}</p>
-                        <ul className="space-y-1">
-                          {group.rules.filter(r => r.text).map((rule) => (
-                            <li key={rule.id} className="text-xs text-slate-700 flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-100">
-                              <span className="truncate pr-2">✓ {rule.text}</span>
-                              <span className="text-[9px] font-bold text-slate-400 bg-white px-1.5 py-0.5 rounded border">{rule.condition}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
+  const handleSaveTradeDetails = async () => {
+    const entP = parseFloat(editEntryPrice) || 0;
+    const extP = parseFloat(editExitPrice) || 0;
+    const qty = parseFloat(editContracts) || 1;
+    const comms = parseFloat(editCommissions) || 0;
+    const specs = getContractSpecs(editSymbol);
 
-      {activeTab === 'setups' && (
-        <div>
-          {setups.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center max-w-lg mx-auto shadow-sm">
-              <Tag className="w-12 h-12 text-[#ec3044]/40 mx-auto mb-3" />
-              <h3 className="text-base font-bold text-slate-900 mb-1">No Setup Tags Created</h3>
-              <p className="text-xs text-slate-400 mb-5">Create custom setup tags like "FVG Rejection" or "VWAP Bounce" to tag your trades.</p>
-              <button onClick={() => handleOpenNewTag('setup')} className="px-4 py-2.5 bg-[#ec3044] hover:bg-[#d4283b] text-white text-xs font-bold rounded-xl shadow-md">
-                + Create Setup Tag
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-              {setups.map((s) => (
-                <div key={s.id} className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm flex items-center justify-between hover:shadow-md transition">
-                  <div className="flex items-center gap-2">
-                    <Tag className="w-4 h-4 text-[#ec3044]" />
-                    <span className="font-bold text-slate-800 text-xs">{s.name}</span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button onClick={() => handleOpenEditTag(s, 'setup')} className="p-1.5 text-slate-400 hover:text-[#ec3044]">
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button onClick={() => handleDeleteTag(s.id!, 'setup')} className="p-1.5 text-slate-400 hover:text-rose-600">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+    const points = editSide === 'LONG' ? extP - entP : entP - extP;
+    const totalTicks = specs.tickSize > 0 ? points / specs.tickSize : 0;
+    const grossPnL = points * qty * specs.multiplier;
+    const netPnL = grossPnL - comms;
 
-      {activeTab === 'mistakes' && (
-        <div>
-          {mistakes.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center max-w-lg mx-auto shadow-sm">
-              <AlertTriangle className="w-12 h-12 text-amber-400 mx-auto mb-3" />
-              <h3 className="text-base font-bold text-slate-900 mb-1">No Mistake Tags Created</h3>
-              <p className="text-xs text-slate-400 mb-5">Track bad execution habits like "FOMO Entry" or "Chased Price" to clean up your edge.</p>
-              <button onClick={() => handleOpenNewTag('mistake')} className="px-4 py-2.5 bg-[#ec3044] hover:bg-[#d4283b] text-white text-xs font-bold rounded-xl shadow-md">
-                + Create Mistake Tag
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-              {mistakes.map((m) => (
-                <div key={m.id} className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm flex items-center justify-between hover:shadow-md transition">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-500" />
-                    <span className="font-bold text-slate-800 text-xs">{m.name}</span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button onClick={() => handleOpenEditTag(m, 'mistake')} className="p-1.5 text-slate-400 hover:text-[#ec3044]">
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button onClick={() => handleDeleteTag(m.id!, 'mistake')} className="p-1.5 text-slate-400 hover:text-rose-600">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+    const tradeStatus: 'WIN' | 'LOSS' | 'BE' = netPnL > 0 ? 'WIN' : netPnL < 0 ? 'LOSS' : 'BE';
+    const matchedAcc = accounts.find(a => a.name === editAccount);
 
-      {isStratModalOpen && (
-        <div 
-          onClick={() => setIsStratModalOpen(false)}
-          className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto"
+    const { supabase } = await import('@/lib/supabase');
+    await supabase.from('trades').update({
+      symbol: editSymbol,
+      open_date: editOpenDate,
+      side: editSide,
+      contracts_traded: qty,
+      entry_price: entP,
+      exit_price: extP,
+      entry_time: editEntryTime,
+      exit_time: editExitTime,
+      commissions: comms,
+      gross_pnl: grossPnL,
+      net_pnl: netPnL,
+      points,
+      ticks: totalTicks,
+      ticks_per_contract: qty > 0 ? totalTicks / qty : 0,
+      status: tradeStatus,
+      account: editAccount || null,
+      account_group: matchedAcc ? matchedAcc.groupName : null
+    }).eq('id', tradeId);
+
+    setIsEditingTradeDetails(false);
+    fetchTradeData();
+  };
+
+  const handleSaveNotes = async () => {
+    const { supabase } = await import('@/lib/supabase');
+    await supabase.from('trades').update({ notes: editedNotes }).eq('id', tradeId);
+    setIsEditingNotes(false);
+    fetchTradeData();
+  };
+
+  const handleSaveTags = async () => {
+    const { supabase } = await import('@/lib/supabase');
+    await supabase.from('trades').update({
+      strategy: selectedStrat,
+      setup_tag: selectedSetup,
+      mistake_tag: selectedMistake,
+    }).eq('id', tradeId);
+    setIsEditingTags(false);
+    fetchTradeData();
+  };
+
+  const handleCreateNewTagPopup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newModalInputVal.trim() || !activeNewModalType) return;
+    const name = newModalInputVal.trim();
+    const { supabase } = await import('@/lib/supabase');
+
+    if (activeNewModalType === 'strategy') {
+      await db.strategies.put({ name });
+      setSelectedStrat(name);
+      await supabase.from('trades').update({ strategy: name }).eq('id', tradeId);
+    } else if (activeNewModalType === 'setup') {
+      await db.setups.put({ name });
+      setSelectedSetup(name);
+      await supabase.from('trades').update({ setup_tag: name }).eq('id', tradeId);
+    } else if (activeNewModalType === 'mistake') {
+      await db.mistakes.put({ name });
+      setSelectedMistake(name);
+      await supabase.from('trades').update({ mistake_tag: name }).eq('id', tradeId);
+    }
+
+    setNewModalInputVal('');
+    setActiveNewModalType(null);
+    fetchTradeData();
+  };
+
+  const userInputStyle = "w-full border border-[#ec3044]/40 bg-[#ec3044]/5 rounded-lg p-1.5 text-[#ec3044] font-bold text-xs focus:outline-none focus:ring-2 focus:ring-[#ec3044]";
+
+  return (
+    <div className="p-6 bg-[#F8F9FD] min-h-screen text-slate-800 font-sans">
+      <div className="flex items-center justify-between mb-4">
+        <button 
+          onClick={() => router.push('/trade-view')}
+          className="flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-[#ec3044] bg-white border border-slate-200 px-3.5 py-1.5 rounded-xl shadow-sm transition"
         >
-          <div 
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl p-6 shadow-2xl my-8"
-          >
-            <div className="flex justify-between items-center mb-5 pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {editingStratId ? 'Edit Strategy & Execution Rules' : 'Create Strategy & Playbook'}
-                </h3>
-                <p className="text-[11px] text-slate-400">Define criteria and rule groups for this setup</p>
-              </div>
-              <button onClick={() => setIsStratModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg">
-                <X className="w-5 h-5" />
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Trades
+        </button>
+        
+        <div className="bg-[#FFF8EC] border border-[#FCE8CD] text-[#A6690B] px-4 py-1.5 rounded-xl text-xs font-medium flex items-center gap-2">
+          <span>⚠️</span> Supabase Cloud Sync Active
+        </div>
+      </div>
+
+      <div className="grid grid-cols-12 gap-5 items-start">
+        <div className="col-span-3 bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm space-y-4">
+          <div className="pb-3 border-b border-slate-100 flex justify-between items-start">
+            <div>
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${isWin ? 'bg-emerald-50 text-emerald-600 border-emerald-200' : 'bg-rose-50 text-rose-500 border-rose-200'}`}>
+                {trade.side} • {trade.status}
+              </span>
+              <h2 className="text-xl font-black text-slate-900 mt-1">{trade.symbol}</h2>
+              <p className="text-[11px] text-slate-400 font-medium flex items-center gap-1 mt-0.5">
+                <Calendar className="w-3 h-3" /> {trade.openDate}
+              </p>
+            </div>
+            <div className={`text-right text-lg font-extrabold ${isWin ? 'text-emerald-500' : 'text-rose-500'}`}>
+              ${Number(trade.netPnL || 0).toFixed(2)}
+            </div>
+          </div>
+
+          <div className="bg-slate-50 border border-slate-200/80 p-3 rounded-xl space-y-1.5">
+            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+              <Wallet className="w-3 h-3 text-[#ec3044]" /> Assigned Account
+            </label>
+            <select
+              value={trade.account || ''}
+              onChange={(e) => handleQuickAssignAccount(e.target.value)}
+              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:outline-none focus:border-[#ec3044]"
+            >
+              <option value="">-- Select Account --</option>
+              {accounts.map(a => (
+                <option key={a.id} value={a.name}>
+                  {a.name} ({a.groupName})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 text-xs border-b border-slate-100 pb-3">
+            <div>
+              <p className="text-slate-400 font-medium">Contracts</p>
+              <p className="text-slate-900 font-bold">{trade.contractsTraded}</p>
+            </div>
+            <div>
+              <p className="text-slate-400 font-medium">Trade Score</p>
+              <p className="text-[#ec3044] font-bold">{trade.zellaScale || 90} / 100</p>
+            </div>
+            <div>
+              <p className="text-slate-400 font-medium">Planned R</p>
+              <p className="text-slate-900 font-bold">{trade.plannedRMultiple ? `${trade.plannedRMultiple.toFixed(2)}R` : '--'}</p>
+            </div>
+            <div>
+              <p className="text-slate-400 font-medium">Realized R</p>
+              <p className={`font-bold ${trade.realizedRMultiple >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                {trade.realizedRMultiple ? `${trade.realizedRMultiple.toFixed(2)}R` : '--'}
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <div className="flex justify-between items-center text-slate-500 font-medium">
+              <span className="flex items-center gap-1"><Clock className="w-3 h-3 text-slate-400" /> Duration</span>
+              <span className="font-mono font-bold text-slate-900">{durationStr}</span>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-slate-100 pt-2">
+              <span className="font-bold text-slate-700">Tags & Strategy</span>
+              <button onClick={() => setIsEditingTags(!isEditingTags)} className="text-[11px] font-bold text-[#ec3044] hover:underline flex items-center gap-1">
+                <Edit3 className="w-3 h-3" /> {isEditingTags ? 'Done' : 'Edit Tags'}
               </button>
             </div>
 
-            <form onSubmit={handleSaveStrategy} className="space-y-5 max-h-[70vh] overflow-y-auto pr-2">
-              <div className="space-y-3">
-                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">General info</h4>
-                <div className="flex items-start gap-4">
-                  <div className="flex-1">
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Name</label>
-                    <input 
-                      type="text" 
-                      value={stratName} 
-                      onChange={e => setStratName(e.target.value)} 
-                      placeholder="Name your trading strategy" 
-                      className="w-full border border-[#ec3044]/30 bg-[#ec3044]/5 rounded-xl p-2.5 text-xs text-[#ec3044] font-bold focus:outline-none focus:ring-2 focus:ring-[#ec3044]"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Color Tag</label>
-                    <ColorGridPicker selectedColor={stratColor} onChange={setStratColor} />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Description</label>
-                  <input 
-                    type="text" 
-                    value={stratDesc} 
-                    onChange={e => setStratDesc(e.target.value)} 
-                    placeholder="Add strategy description / market context..." 
-                    className="w-full border border-[#ec3044]/30 bg-[#ec3044]/5 rounded-xl p-2.5 text-xs text-[#ec3044] font-bold focus:outline-none focus:ring-2 focus:ring-[#ec3044]"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Rules & Criteria</h4>
-                    <p className="text-[10px] text-slate-400">Define when a trade should match this setup</p>
-                  </div>
-                  <button 
-                    type="button" 
-                    onClick={handleAddRuleGroup} 
-                    className="px-3 py-1.5 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold rounded-xl text-xs flex items-center gap-1 shadow-sm"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add rule group
-                  </button>
-                </div>
-
-                <div className="space-y-4">
-                  {ruleGroups.map((group) => (
-                    <div key={group.id} className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
-                      <div className="flex justify-between items-center gap-2">
-                        <div className="flex items-center gap-2 flex-1">
-                          <input 
-                            type="text" 
-                            value={group.title} 
-                            onChange={e => handleGroupTitleChange(group.id, e.target.value)} 
-                            placeholder="E.g. Entry criteria" 
-                            className="border border-slate-200 bg-white rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 w-full max-w-xs focus:outline-none focus:ring-2 focus:ring-[#ec3044]"
-                          />
-                        </div>
-                        {ruleGroups.length > 1 && (
-                          <button type="button" onClick={() => handleRemoveRuleGroup(group.id)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg">
-                            <X className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="space-y-2">
-                        {group.rules.map((rule) => (
-                          <div key={rule.id} className="flex items-center gap-2">
-                            <input 
-                              type="text" 
-                              value={rule.text} 
-                              onChange={e => handleRuleTextChange(group.id, rule.id, e.target.value)} 
-                              placeholder="(E.g. Trading above VWAP)" 
-                              className="flex-1 border border-[#ec3044]/30 bg-white rounded-lg p-2 text-xs text-[#ec3044] font-bold focus:outline-none focus:ring-2 focus:ring-[#ec3044]"
-                            />
-                            <select 
-                              value={rule.condition} 
-                              onChange={e => handleRuleConditionChange(group.id, rule.id, e.target.value as any)} 
-                              className="border border-slate-200 bg-white rounded-lg p-2 text-xs font-semibold text-slate-700 focus:outline-none"
-                            >
-                              <option value="Always">Always</option>
-                              <option value="Optional">Optional</option>
-                              <option value="Market Context">Market Context</option>
-                            </select>
-                            <button type="button" onClick={() => handleRemoveRule(group.id, rule.id)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg">
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ))}
-                        <button 
-                          type="button" 
-                          onClick={() => handleAddRule(group.id)} 
-                          className="text-xs font-bold text-[#ec3044] hover:underline flex items-center gap-1 pt-1"
-                        >
-                          <Plus className="w-3 h-3" /> Add rule
-                        </button>
-                      </div>
+            {isEditingTags ? (
+              <div className="space-y-2 bg-[#ec3044]/5 p-2.5 rounded-xl border border-[#ec3044]/20">
+                {(['strategy', 'setup', 'mistake'] as const).map(type => (
+                  <div key={type}>
+                    <div className="flex justify-between items-center mb-1">
+                      <label className="text-[10px] font-bold text-slate-600 capitalize">{type === 'setup' ? 'Setup Tag' : type}</label>
+                      <button onClick={() => setActiveNewModalType(type)} className="text-[10px] text-[#ec3044] font-bold flex items-center gap-0.5">
+                        <Plus className="w-3 h-3"/> New
+                      </button>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    <select 
+                      value={type === 'strategy' ? selectedStrat : type === 'setup' ? selectedSetup : selectedMistake} 
+                      onChange={e => {
+                        if (type === 'strategy') setSelectedStrat(e.target.value);
+                        else if (type === 'setup') setSelectedSetup(e.target.value);
+                        else setSelectedMistake(e.target.value);
+                      }} 
+                      className={userInputStyle}
+                    >
+                      <option value="">Select {type}...</option>
+                      {(type === 'strategy' ? savedStrategies : type === 'setup' ? savedSetups : savedMistakes).map(s => (
+                        <option key={s.id} value={s.name}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
-                <button type="button" onClick={() => setIsStratModalOpen(false)} className="px-4 py-2.5 bg-slate-100 text-slate-600 font-semibold rounded-xl hover:bg-slate-200 text-xs">
-                  Cancel
-                </button>
-                <button type="submit" className="px-5 py-2.5 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold rounded-xl shadow-md text-xs flex items-center gap-2">
-                  <Sparkles className="w-4 h-4" /> Save Strategy
+                <button onClick={handleSaveTags} className="w-full py-1.5 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold rounded-lg text-xs mt-2 shadow-sm">
+                  Save Tag Changes
                 </button>
               </div>
-            </form>
+            ) : (
+              <>
+                <div className="flex justify-between items-center text-slate-500 font-medium">
+                  <span>Strategy</span>
+                  <span className="font-bold text-[#ec3044] bg-[#ec3044]/10 px-2 py-0.5 rounded border border-[#ec3044]/20">{trade.strategy || 'Unspecified'}</span>
+                </div>
+                <div className="flex justify-between items-center text-slate-500 font-medium">
+                  <span>Setup Tag</span>
+                  <span className="font-bold text-slate-900">{trade.setupTag || '--'}</span>
+                </div>
+                <div className="flex justify-between items-center text-slate-500 font-medium">
+                  <span>Mistake Tag</span>
+                  <span className="font-bold text-amber-600">{trade.mistakeTag || '--'}</span>
+                </div>
+              </>
+            )}
           </div>
         </div>
-      )}
 
-      {isTagModalOpen && (
+        <div className="col-span-4 bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden">
+          <div className="p-3.5 border-b border-slate-100 flex items-center justify-between">
+            <span className="font-bold text-slate-900 text-sm">{trade.symbol} Execution Detail</span>
+            <button 
+              onClick={() => setIsEditingTradeDetails(!isEditingTradeDetails)} 
+              className="text-xs font-bold text-[#ec3044] hover:underline flex items-center gap-1"
+            >
+              <Edit3 className="w-3.5 h-3.5" /> {isEditingTradeDetails ? 'Cancel' : 'Edit Details'}
+            </button>
+          </div>
+
+          <div className="flex border-b border-slate-100 bg-[#F8F9FD] p-1 text-xs font-medium text-slate-500">
+            {(['Stats', 'Strategy', 'Executions'] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setLeftTab(tab)}
+                className={`flex-1 py-1.5 text-center rounded-md transition ${leftTab === tab ? 'bg-white text-[#ec3044] font-bold shadow-sm' : 'hover:text-slate-900'}`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          {isEditingTradeDetails ? (
+            <div className="p-4 space-y-3 max-h-[650px] overflow-y-auto text-xs">
+              <div className="p-2 bg-[#ec3044]/5 border border-[#ec3044]/20 rounded-xl mb-2 text-[#ec3044] font-semibold text-[11px]">
+                Edit imported trade parameters below. P&L and metrics will recalculate upon saving.
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Assigned Account</label>
+                <select value={editAccount} onChange={e => setEditAccount(e.target.value)} className={userInputStyle}>
+                  <option value="">-- Unassigned --</option>
+                  {accounts.map(a => <option key={a.id} value={a.name}>{a.name} ({a.groupName})</option>)}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Symbol</label>
+                <select value={editSymbol} onChange={e => setEditSymbol(e.target.value)} className={userInputStyle}>
+                  {SYMBOL_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Side</label>
+                  <select value={editSide} onChange={e => setEditSide(e.target.value as any)} className={userInputStyle}>
+                    <option value="LONG">LONG</option>
+                    <option value="SHORT">SHORT</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Contracts</label>
+                  <input type="number" value={editContracts} onChange={e => setEditContracts(e.target.value)} className={userInputStyle} />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Avg Entry Price</label>
+                  <input type="number" step="any" value={editEntryPrice} onChange={e => setEditEntryPrice(e.target.value)} className={userInputStyle} />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Avg Exit Price</label>
+                  <input type="number" step="any" value={editExitPrice} onChange={e => setEditExitPrice(e.target.value)} className={userInputStyle} />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Entry Time</label>
+                  <input type="text" value={editEntryTime} onChange={e => setEditEntryTime(e.target.value)} placeholder="10:36:37 AM" className={userInputStyle} />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Exit Time</label>
+                  <input type="text" value={editExitTime} onChange={e => setEditExitTime(e.target.value)} placeholder="10:39:51 AM" className={userInputStyle} />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Trade Date</label>
+                  <input type="date" value={editOpenDate} onChange={e => setEditOpenDate(e.target.value)} className={userInputStyle} />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Commissions ($)</label>
+                  <input type="number" step="any" value={editCommissions} onChange={e => setEditCommissions(e.target.value)} className={userInputStyle} />
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button onClick={() => setIsEditingTradeDetails(false)} className="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-semibold">
+                  Cancel
+                </button>
+                <button onClick={handleSaveTradeDetails} className="px-4 py-1.5 bg-[#ec3044] hover:bg-[#d4283b] text-white rounded-lg text-xs font-bold shadow-md flex items-center gap-1">
+                  <Save className="w-3.5 h-3.5" /> Save Changes
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {leftTab === 'Stats' && (
+                <div className="p-4 space-y-3 max-h-[650px] overflow-y-auto text-xs divide-y divide-slate-100">
+                  <div className="pt-1 flex justify-between items-center">
+                    <span className="text-slate-400">Account</span>
+                    <select
+                      value={trade.account || ''}
+                      onChange={(e) => handleQuickAssignAccount(e.target.value)}
+                      className="bg-slate-50 border border-slate-200 rounded px-2 py-1 text-xs font-bold text-[#ec3044] focus:outline-none"
+                    >
+                      <option value="">-- Unassigned --</option>
+                      {accounts.map(a => <option key={a.id} value={a.name}>{a.name} ({a.groupName})</option>)}
+                    </select>
+                  </div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Avg Entry Price</span><span className="font-mono font-bold text-slate-900">${Number(trade.entryPrice).toFixed(2)}</span></div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Avg Exit Price</span><span className="font-mono font-bold text-slate-900">${Number(trade.exitPrice).toFixed(2)}</span></div>
+                  <div className="pt-2 flex justify-between">
+                    <span className="text-slate-400">Points Gained/Lost</span>
+                    <span className={`font-mono font-bold ${isWin ? 'text-emerald-500' : 'text-rose-500'}`}>
+                      {isWin ? '+' : ''}{trade.points?.toFixed(2)} pts
+                    </span>
+                  </div>
+                  <div className="pt-2 flex justify-between">
+                    <span className="text-slate-400">Ticks Gained/Lost</span>
+                    <span className={`font-mono font-bold ${isWin ? 'text-emerald-500' : 'text-rose-500'}`}>
+                      {isWin ? '+' : ''}{trade.ticks?.toFixed(1)} ticks
+                    </span>
+                  </div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Ticks Per Contract</span><span className="font-mono font-bold text-slate-900">{trade.ticksPerContract?.toFixed(1)}</span></div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Entry Time</span><span className="font-mono text-slate-900">{trade.entryTime || '--'}</span></div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Exit Time</span><span className="font-mono text-slate-900">{trade.exitTime || '--'}</span></div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Initial Target ($)</span><span className="font-mono text-emerald-600 font-bold">${Number(trade.initialTargetDollars || 0).toFixed(2)}</span></div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Trade Risk ($)</span><span className="font-mono text-rose-500 font-bold">${Number(trade.tradeRiskDollars || 0).toFixed(2)}</span></div>
+                  <div className="pt-2 flex justify-between"><span className="text-slate-400">Commissions & Fees</span><span className="font-mono text-slate-900">${Number(trade.commissions || 0).toFixed(2)}</span></div>
+                </div>
+              )}
+
+              {leftTab === 'Strategy' && (
+                <div className="p-5 space-y-3 text-xs text-slate-700">
+                  <div className="bg-[#ec3044]/5 p-3 rounded-xl border border-[#ec3044]/20">
+                    <p className="font-bold text-[#ec3044] mb-1">Active Playbook Strategy</p>
+                    <p className="text-slate-600">{trade.strategy || 'No strategy assigned.'}</p>
+                  </div>
+                  <div>
+                    <p className="font-bold text-slate-800 mb-1">Setup Confluence Tag</p>
+                    <p className="text-slate-500">{trade.setupTag || 'None'}</p>
+                  </div>
+                </div>
+              )}
+
+              {leftTab === 'Executions' && (
+                <div className="p-4 space-y-3 text-xs">
+                  <p className="font-bold text-slate-700 text-[11px] uppercase tracking-wider">Statement Order Fills</p>
+                  
+                  <div className="bg-slate-50 rounded-xl border border-slate-200 p-3 space-y-2 font-mono">
+                    <div className="flex justify-between items-center text-slate-600 border-b border-slate-200 pb-1.5">
+                      <span className="font-bold text-rose-600 flex items-center gap-1">
+                        <ArrowDownRight className="w-3.5 h-3.5" /> {trade.side === 'SHORT' ? 'SELL (ENTRY)' : 'BUY (ENTRY)'}
+                      </span>
+                      <span>{trade.entryTime}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Price / Qty:</span>
+                      <span className="font-bold text-slate-900">${Number(trade.entryPrice).toFixed(2)} ({trade.contractsTraded} contr)</span>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-50 rounded-xl border border-slate-200 p-3 space-y-2 font-mono">
+                    <div className="flex justify-between items-center text-slate-600 border-b border-slate-200 pb-1.5">
+                      <span className="font-bold text-emerald-600 flex items-center gap-1">
+                        <ArrowUpRight className="w-3.5 h-3.5" /> {trade.side === 'SHORT' ? 'BUY (COVER)' : 'SELL (EXIT)'}
+                      </span>
+                      <span>{trade.exitTime}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Price / Qty:</span>
+                      <span className="font-bold text-slate-900">${Number(trade.exitPrice).toFixed(2)} ({trade.contractsTraded} contr)</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="col-span-5 bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden">
+          <div className="flex border-b border-slate-100 bg-[#F8F9FD] p-1 text-xs font-medium text-slate-500">
+            {(['Chart', 'Notes'] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setRightTab(tab)}
+                className={`flex-1 py-1.5 text-center rounded-md transition ${rightTab === tab ? 'bg-white text-[#ec3044] font-bold shadow-sm' : 'hover:text-slate-900'}`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          {rightTab === 'Chart' && (
+            <div>
+              <div className="bg-slate-50 p-2.5 border-b border-slate-200 text-[11px] font-mono flex justify-between items-center">
+                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#ec3044]" /> {trade.symbol} 1m
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="bg-rose-50 text-rose-600 border border-rose-200 px-2 py-0.5 rounded font-bold">
+                    Entry @ ${Number(trade.entryPrice).toFixed(2)}
+                  </span>
+                  <span className="text-slate-400">→</span>
+                  <span className="bg-emerald-50 text-emerald-600 border border-emerald-200 px-2 py-0.5 rounded font-bold">
+                    Exit @ ${Number(trade.exitPrice).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+              
+              <TradeZellaLightChart symbol={trade.symbol} />
+            </div>
+          )}
+
+          {rightTab === 'Notes' && (
+            <div className="p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <span className="text-xs font-bold text-slate-700">Journal Note</span>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-bold text-[#ec3044]">Rating: {'⭐'.repeat(trade.tradeRating || 5)}</span>
+                  <button 
+                    onClick={() => setIsEditingNotes(!isEditingNotes)} 
+                    className="text-xs font-bold text-[#ec3044] hover:underline flex items-center gap-1"
+                  >
+                    <Edit3 className="w-3 h-3" /> {isEditingNotes ? 'Cancel' : 'Edit'}
+                  </button>
+                </div>
+              </div>
+
+              {isEditingNotes ? (
+                <div className="space-y-3">
+                  <textarea
+                    rows={8}
+                    value={editedNotes}
+                    onChange={(e) => setEditedNotes(e.target.value)}
+                    className="w-full border border-[#ec3044]/40 rounded-xl p-3 text-xs text-[#ec3044] font-semibold focus:outline-none focus:ring-2 focus:ring-[#ec3044]"
+                    placeholder="Write execution thoughts, market context, and confluences..."
+                  />
+                  <div className="flex justify-end">
+                    <button 
+                      onClick={handleSaveNotes}
+                      className="px-4 py-1.5 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold rounded-xl text-xs flex items-center gap-1 shadow-md"
+                    >
+                      <Check className="w-3.5 h-3.5" /> Save Note
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-700 leading-relaxed min-h-[220px] bg-slate-50 p-4 rounded-xl border border-slate-200/80">
+                  {trade.notes ? (
+                    <p className="whitespace-pre-wrap">{trade.notes}</p>
+                  ) : (
+                    <p className="text-slate-400 italic">No text notes written for this trade execution. Click Edit to add confluences.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {activeNewModalType && (
         <div 
-          onClick={() => setIsTagModalOpen(false)}
+          onClick={() => { setActiveNewModalType(null); setNewModalInputVal(''); }}
           className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
         >
           <div 
             onClick={e => e.stopPropagation()}
-            className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 shadow-2xl"
+            className="bg-white border border-slate-200 rounded-2xl w-full max-w-sm p-5 shadow-2xl"
           >
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-slate-100">
+            <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
               <h3 className="text-sm font-bold text-slate-900 capitalize">
-                {editingTagId ? `Edit ${tagType} Tag` : `Create New ${tagType} Tag`}
+                Create New {activeNewModalType}
               </h3>
-              <button onClick={() => setIsTagModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg">
+              <button 
+                onClick={() => { setActiveNewModalType(null); setNewModalInputVal(''); }} 
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveTag} className="space-y-4">
+            <form onSubmit={handleCreateNewTagPopup} className="space-y-4">
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Tag Name</label>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1 capitalize">{activeNewModalType} Name</label>
                 <input 
                   type="text" 
-                  value={tagName} 
-                  onChange={e => setTagName(e.target.value)} 
-                  placeholder={tagType === 'setup' ? "E.g. FVG Rejection" : "E.g. Chased Price"} 
-                  className="w-full border border-[#ec3044]/30 bg-[#ec3044]/5 rounded-xl p-2.5 text-xs text-[#ec3044] font-bold focus:outline-none focus:ring-2 focus:ring-[#ec3044]"
+                  autoFocus
+                  value={newModalInputVal} 
+                  onChange={e => setNewModalInputVal(e.target.value)} 
+                  placeholder={`Enter ${activeNewModalType} name...`} 
+                  className="w-full border border-[#ec3044]/40 bg-[#ec3044]/5 rounded-xl p-2.5 text-xs text-[#ec3044] font-bold focus:outline-none focus:ring-2 focus:ring-[#ec3044]"
                   required
                 />
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button type="button" onClick={() => setIsTagModalOpen(false)} className="px-4 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl text-xs">
+                <button 
+                  type="button" 
+                  onClick={() => { setActiveNewModalType(null); setNewModalInputVal(''); }} 
+                  className="px-3.5 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-semibold"
+                >
                   Cancel
                 </button>
-                <button type="submit" className="px-5 py-2 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold rounded-xl text-xs shadow-md">
-                  Save Tag
+                <button 
+                  type="submit" 
+                  className="px-4 py-1.5 bg-[#ec3044] hover:bg-[#d4283b] text-white rounded-xl text-xs font-bold shadow-md"
+                >
+                  Create & Select
                 </button>
               </div>
             </form>
