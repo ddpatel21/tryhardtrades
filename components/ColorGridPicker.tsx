@@ -17,7 +17,6 @@ export default function ColorGridPicker({ selectedColor, onChange }: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Close popover when clicking outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
@@ -30,26 +29,23 @@ export default function ColorGridPicker({ selectedColor, onChange }: Props) {
 
   return (
     <div className="relative inline-block" ref={containerRef}>
-      
-      {/* Compact Preview Button */}
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2 bg-white border border-slate-200 hover:border-purple-300 rounded-xl px-3 py-1.5 shadow-sm transition cursor-pointer"
+        className="flex items-center gap-2 bg-white border border-slate-200 hover:border-slate-300 rounded-xl px-3 py-2 shadow-sm transition hover:shadow"
       >
-        <span 
-          className="w-5 h-5 rounded-md border border-black/10 inline-block" 
-          style={{ backgroundColor: selectedColor || '#8B5CF6' }} 
+        <span
+          className="w-5 h-5 rounded-md border border-black/10"
+          style={{ backgroundColor: selectedColor || '#ec3044' }}
         />
-        <span className="text-xs font-mono font-bold text-slate-700">
-          {selectedColor || '#8B5CF6'}
+        <span className="text-xs font-mono font-semibold text-slate-700">
+          {selectedColor || '#ec3044'}
         </span>
-        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+        <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 
-      {/* Popover Grid Overlay */}
       {isOpen && (
-        <div className="absolute left-0 top-full mt-2 z-50 bg-slate-900 p-3 rounded-2xl border border-slate-800 shadow-2xl animate-in fade-in zoom-in-95 duration-100">
+        <div className="absolute left-0 top-full mt-2 z-50 bg-slate-900 p-3.5 rounded-2xl border border-slate-700 shadow-2xl">
           <div className="grid grid-cols-10 gap-2">
             {COLOR_PALETTE.map((hex) => {
               const isSelected = selectedColor.toLowerCase() === hex.toLowerCase();
@@ -63,8 +59,8 @@ export default function ColorGridPicker({ selectedColor, onChange }: Props) {
                     onChange(hex);
                     setIsOpen(false);
                   }}
-                  className={`w-7 h-7 rounded-lg transition-transform hover:scale-110 flex items-center justify-center cursor-pointer border ${
-                    isWhite ? 'border-slate-300' : 'border-black/20'
+                  className={`w-7 h-7 rounded-lg transition hover:scale-110 flex items-center justify-center border ${
+                    isWhite ? 'border-slate-400' : 'border-black/20'
                   } ${isSelected ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-105' : ''}`}
                   style={{ backgroundColor: hex }}
                 >
@@ -77,7 +73,6 @@ export default function ColorGridPicker({ selectedColor, onChange }: Props) {
           </div>
         </div>
       )}
-
     </div>
   );
 }

@@ -14,13 +14,12 @@ export default function RootLayout({
   const [isAddTradeOpen, setIsAddTradeOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
 
-  // Listen to sidebar collapse state changes from Sidebar component
   useEffect(() => {
-    const handleCollapseChange = (e: any) => {
+    const handleCollapseChange = (e: CustomEvent<boolean>) => {
       setIsCollapsed(e.detail);
     };
-    window.addEventListener('sidebar-collapse-changed', handleCollapseChange);
-    return () => window.removeEventListener('sidebar-collapse-changed', handleCollapseChange);
+    window.addEventListener('sidebar-collapse-changed', handleCollapseChange as EventListener);
+    return () => window.removeEventListener('sidebar-collapse-changed', handleCollapseChange as EventListener);
   }, []);
 
   return (
@@ -28,21 +27,20 @@ export default function RootLayout({
       <body className="bg-[#F8F9FD] antialiased text-slate-800">
         <PasswordLock>
           <div className="flex min-h-screen">
-            {/* Sidebar */}
             <Sidebar onOpenAddTrade={() => setIsAddTradeOpen(true)} />
             
-            {/* Main Content Area with dynamic left padding matching sidebar width */}
-            <main className={`flex-1 bg-[#F8F9FD] min-h-screen pt-16 lg:pt-0 transition-all duration-300 ${
-              isCollapsed ? 'lg:pl-20' : 'lg:pl-64'
-            }`}>
+            <main
+              className={`flex-1 bg-[#F8F9FD] min-h-screen pt-16 lg:pt-0 transition-all duration-300 ease-in-out ${
+                isCollapsed ? 'lg:pl-20' : 'lg:pl-64'
+              }`}
+            >
               {children}
             </main>
           </div>
 
-          {/* Global Add Trade Modal */}
-          <AddTradeModal 
-            isOpen={isAddTradeOpen} 
-            onClose={() => setIsAddTradeOpen(false)} 
+          <AddTradeModal
+            isOpen={isAddTradeOpen}
+            onClose={() => setIsAddTradeOpen(false)}
           />
         </PasswordLock>
       </body>

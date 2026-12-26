@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { cloudDb } from '@/lib/cloudDb';
 import { db } from '@/lib/db';
 import { 
@@ -30,13 +30,11 @@ interface AccountAdjustment {
 export default function DayViewPage() {
   const router = useRouter();
 
-  // Active Sidebar Account / Group Filter Selection State
   const [activeFilterSelection, setActiveFilterSelection] = useState<{ 
     type: 'global' | 'group' | 'account'; 
     name: string 
   }>({ type: 'global', name: 'All Accounts' });
 
-  // Navigation State for Calendar Month/Year defaulting to current date
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [selectedDateStr, setSelectedDateStr] = useState<string>(() => {
     const now = new Date();
@@ -47,53 +45,55 @@ export default function DayViewPage() {
   });
 
   const [isAddTradeOpen, setIsAddTradeOpen] = useState(false);
-
-  // Cloud state variables
   const [rawTrades, setRawTrades] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [savedJournal, setSavedJournal] = useState<any | null>(null);
   const [adjustments, setAdjustments] = useState<AccountAdjustment[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
 
   const fetchCloudData = async () => {
-    const trades = await cloudDb.getTrades();
-    const accs = await cloudDb.getAccounts();
-    setRawTrades(trades);
-    setAccounts(accs);
-
-    // Load Adjustments from Supabase & Dexie
-    let loadedAdjustments: AccountAdjustment[] = [];
+    setIsLoading(true);
     try {
-      const { supabase } = await import('@/lib/supabase');
-      const { data } = await supabase.from('account_adjustments').select('*');
-      if (data && data.length > 0) {
-        loadedAdjustments = data.map(d => ({
-          id: d.id,
-          accountId: d.account_id,
-          type: d.type === 'deposit' ? 'deposit' : 'withdrawal',
-          amount: Number(d.amount),
-          date: d.date,
-          note: d.note
-        }));
-      }
-    } catch (err) {}
+      const trades = await cloudDb.getTrades();
+      const accs = await cloudDb.getAccounts();
+      setRawTrades(trades);
+      setAccounts(accs);
 
-    try {
-      if ((db as any).adjustments) {
-        const localData = await (db as any).adjustments.toArray();
-        if (localData && localData.length > 0 && loadedAdjustments.length === 0) {
-          loadedAdjustments = localData;
+      let loadedAdjustments: AccountAdjustment[] = [];
+      try {
+        const { supabase } = await import('@/lib/supabase');
+        const { data } = await supabase.from('account_adjustments').select('*');
+        if (data && data.length > 0) {
+          loadedAdjustments = data.map(d => ({
+            id: d.id,
+            accountId: d.account_id,
+            type: d.type === 'deposit' ? 'deposit' : 'withdrawal',
+            amount: Number(d.amount),
+            date: d.date,
+            note: d.note
+          }));
         }
+      } catch (err) {
+        console.warn('Supabase adjustments fetch failed', err);
       }
-    } catch (err) {}
 
-    setAdjustments(loadedAdjustments);
+      if (loadedAdjustments.length === 0 && (db as any).adjustments) {
+        try {
+          const localData = await (db as any).adjustments.toArray();
+          if (localData?.length > 0) loadedAdjustments = localData;
+        } catch {}
+      }
+
+      setAdjustments(loadedAdjustments);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   useEffect(() => {
     fetchCloudData();
   }, []);
 
-  // Fetch journal note from Dexie when selectedDateStr changes
   useEffect(() => {
     async function fetchJournal() {
       const entry = await db.dailyJournals.where('date').equals(selectedDateStr).first();
@@ -102,15 +102,12 @@ export default function DayViewPage() {
     fetchJournal();
   }, [selectedDateStr]);
 
-  // Calendar Customization States
   const [showWeekends, setShowWeekends] = useState(false);
-
-  // Calendar Day Display Checkboxes
   const [calendarDisplayMetrics, setCalendarDisplayMetrics] = useState(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('tryhard_calendar_metrics');
       if (saved) {
-        try { return JSON.parse(saved); } catch (e) {}
+        try { return JSON.parse(saved); } catch {}
       }
     }
     return { $: true, Points: false, Ticks: false, R: false, '%': false };
@@ -121,13 +118,11 @@ export default function DayViewPage() {
   }, [calendarDisplayMetrics]);
 
   const [showCalendarMetricMenu, setShowCalendarMetricMenu] = useState(false);
-
-  // Weekly Summary Column Display Checkboxes
   const [weeklyDisplayMetrics, setWeeklyDisplayMetrics] = useState(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('tryhard_weekly_metrics');
       if (saved) {
-        try { return JSON.parse(saved); } catch (e) {}
+        try { return JSON.parse(saved); } catch {}
       }
     }
     return { $: true, Points: true, Ticks: false, R: false, '%': false };
@@ -138,14 +133,11 @@ export default function DayViewPage() {
   }, [weeklyDisplayMetrics]);
 
   const [showWeeklyMetricMenu, setShowWeeklyMetricMenu] = useState(false);
-
-  // Journal Note Editing State
   const [isEditingJournal, setIsEditingJournal] = useState(false);
   const [journalNoteInput, setJournalNoteInput] = useState('');
 
-  // Listen to sidebar account filter changes
   useEffect(() => {
-    const handleAccountFilterChanged = (e: any) => {
+    const handleAccountFilterChanged = (e: CustomEvent) => {
       const detail = e.detail;
       if (detail === 'All Accounts' || !detail) {
         setActiveFilterSelection({ type: 'global', name: 'All Accounts' });
@@ -160,25 +152,23 @@ export default function DayViewPage() {
       fetchCloudData();
     };
 
-    window.addEventListener('account-filter-changed', handleAccountFilterChanged);
-    return () => window.removeEventListener('account-filter-changed', handleAccountFilterChanged);
+    window.addEventListener('account-filter-changed', handleAccountFilterChanged as EventListener);
+    return () => window.removeEventListener('account-filter-changed', handleAccountFilterChanged as EventListener);
   }, []);
 
-  // Filter trades based on active sidebar account/group selection
-  const allTrades = rawTrades.filter((trade) => {
+  const allTrades = useMemo(() => rawTrades.filter((trade) => {
     if (activeFilterSelection.type === 'account') {
-      if (trade.account !== activeFilterSelection.name) return false;
+      return trade.account === activeFilterSelection.name;
     } else if (activeFilterSelection.type === 'group') {
       const groupAccounts = accounts
         .filter(a => a.groupName === activeFilterSelection.name)
         .map(a => a.name);
-      if (!trade.account || !groupAccounts.includes(trade.account)) return false;
+      return trade.account && groupAccounts.includes(trade.account);
     }
     return true;
-  });
+  }), [rawTrades, accounts, activeFilterSelection]);
 
-  // Filter adjustments based on active sidebar account/group selection
-  const filteredAdjustments = adjustments.filter(adj => {
+  const filteredAdjustments = useMemo(() => adjustments.filter(adj => {
     if (activeFilterSelection.type === 'account') {
       const selectedAccObj = accounts.find(a => a.name === activeFilterSelection.name);
       if (!selectedAccObj) return String(adj.accountId) === String(activeFilterSelection.name);
@@ -190,7 +180,7 @@ export default function DayViewPage() {
       return groupAccountIds.includes(String(adj.accountId));
     }
     return true;
-  });
+  }), [adjustments, accounts, activeFilterSelection]);
 
   useEffect(() => {
     setJournalNoteInput(savedJournal?.note || '');
@@ -200,7 +190,7 @@ export default function DayViewPage() {
   const handleSaveJournalNote = async () => {
     const existing = await db.dailyJournals.where('date').equals(selectedDateStr).first();
     
-    if (existing && existing.id) {
+    if (existing?.id) {
       await db.dailyJournals.update(existing.id, { note: journalNoteInput });
     } else {
       await db.dailyJournals.put({
@@ -214,12 +204,8 @@ export default function DayViewPage() {
     setIsEditingJournal(false);
   };
 
-  const prevMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1));
-  };
-  const nextMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1));
-  };
+  const prevMonth = () => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1));
+  const nextMonth = () => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1));
 
   const currentYear = currentDate.getFullYear();
   const currentMonth = currentDate.getMonth();
@@ -244,60 +230,51 @@ export default function DayViewPage() {
 
   const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
 
-  // Map trades by date string
-  const tradesByDate: Record<string, typeof allTrades> = {};
-  allTrades.forEach((t) => {
-    if (!t.openDate) return;
-    if (!tradesByDate[t.openDate]) tradesByDate[t.openDate] = [];
-    tradesByDate[t.openDate].push(t);
-  });
+  const tradesByDate = useMemo(() => {
+    const map: Record<string, typeof allTrades> = {};
+    allTrades.forEach((t) => {
+      if (!t.openDate) return;
+      if (!map[t.openDate]) map[t.openDate] = [];
+      map[t.openDate].push(t);
+    });
+    return map;
+  }, [allTrades]);
 
-  // Calculate Monthly Metrics
   const monthPrefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
-  const monthlyTrades = allTrades.filter(t => t.openDate && t.openDate.startsWith(monthPrefix));
+  const monthlyTrades = allTrades.filter(t => t.openDate?.startsWith(monthPrefix));
   const monthlyNetPnL = monthlyTrades.reduce((acc, t) => acc + (t.netPnL || 0), 0);
   const monthlyWins = monthlyTrades.filter(t => t.status === 'WIN').length;
   const monthlyWinRate = monthlyTrades.length > 0 ? ((monthlyWins / monthlyTrades.length) * 100).toFixed(1) : '0';
 
-  // Monthly Adjustments (Filtered to active month view)
-  const monthAdjustments = filteredAdjustments.filter(a => a.date && a.date.startsWith(monthPrefix));
-  const monthlyWithdrawals = monthAdjustments
-    .filter(a => a.type === 'withdrawal')
-    .reduce((sum, a) => sum + Number(a.amount), 0);
-  const monthlyDeposits = monthAdjustments
-    .filter(a => a.type === 'deposit')
-    .reduce((sum, a) => sum + Number(a.amount), 0);
-
+  const monthAdjustments = filteredAdjustments.filter(a => a.date?.startsWith(monthPrefix));
+  const monthlyWithdrawals = monthAdjustments.filter(a => a.type === 'withdrawal').reduce((sum, a) => sum + Number(a.amount), 0);
+  const monthlyDeposits = monthAdjustments.filter(a => a.type === 'deposit').reduce((sum, a) => sum + Number(a.amount), 0);
   const netBalanceAfterAdjustments = monthlyNetPnL + monthlyDeposits - monthlyWithdrawals;
 
-  const dailyPnLs: Record<string, number> = {};
-  monthlyTrades.forEach(t => {
-    dailyPnLs[t.openDate] = (dailyPnLs[t.openDate] || 0) + (t.netPnL || 0);
-  });
+  const dailyPnLs = useMemo(() => {
+    const map: Record<string, number> = {};
+    monthlyTrades.forEach(t => {
+      map[t.openDate] = (map[t.openDate] || 0) + (t.netPnL || 0);
+    });
+    return map;
+  }, [monthlyTrades]);
 
   const greenDaysCount = Object.values(dailyPnLs).filter(pnl => pnl > 0).length;
   const bestDayPnL = Object.values(dailyPnLs).length > 0 ? Math.max(...Object.values(dailyPnLs)) : 0;
 
-  // Selected Day Details
   const selectedDayTrades = tradesByDate[selectedDateStr] || [];
   const selectedDayNetPnL = selectedDayTrades.reduce((acc, t) => acc + (t.netPnL || 0), 0);
   const selectedDayWins = selectedDayTrades.filter(t => t.status === 'WIN').length;
   const selectedDayWinRate = selectedDayTrades.length > 0 ? ((selectedDayWins / selectedDayTrades.length) * 100).toFixed(0) : '0';
 
-  const monthNames = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December'
-  ];
-
+  const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const activeJournalNote = journalNoteInput || savedJournal?.note || '';
 
-  // Build Calendar Matrix (Weeks)
   const rawDaysInMonth = Array.from({ length: daysInMonth }, (_, i) => {
     const dayNum = i + 1;
     const dateStr = formatDateStr(currentYear, currentMonth, dayNum);
     const dateObj = new Date(currentYear, currentMonth, dayNum);
-    const dayOfWeek = dateObj.getDay();
-    return { dayNum, dateStr, dayOfWeek };
+    return { dayNum, dateStr, dayOfWeek: dateObj.getDay() };
   });
 
   const activeDaysInMonth = showWeekends 
@@ -310,9 +287,7 @@ export default function DayViewPage() {
   if (activeDaysInMonth.length > 0) {
     const firstDay = activeDaysInMonth[0];
     const startIndex = showWeekends ? firstDay.dayOfWeek : (firstDay.dayOfWeek - 1);
-    for (let i = 0; i < startIndex; i++) {
-      currentWeek.push(null);
-    }
+    for (let i = 0; i < startIndex; i++) currentWeek.push(null);
   }
 
   activeDaysInMonth.forEach((day) => {
@@ -324,18 +299,22 @@ export default function DayViewPage() {
   });
 
   if (currentWeek.length > 0) {
-    while (currentWeek.length < (showWeekends ? 7 : 5)) {
-      currentWeek.push(null);
-    }
+    while (currentWeek.length < (showWeekends ? 7 : 5)) currentWeek.push(null);
     weeksList.push(currentWeek);
   }
 
   const gridColsClass = showWeekends ? 'grid-cols-8' : 'grid-cols-6';
 
+  if (isLoading) {
+    return (
+      <div className="p-8 bg-[#F8F9FD] min-h-screen flex items-center justify-center">
+        <div className="text-slate-400 text-sm">Loading calendar...</div>
+      </div>
+    );
+  }
+
   return (
-    <div className="p-8 bg-[#F8F9FD] min-h-screen text-slate-800 font-sans">
-      
-      {/* Header */}
+    <div className="p-6 lg:p-8 bg-[#F8F9FD] min-h-screen text-slate-800 font-sans">
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
@@ -352,78 +331,65 @@ export default function DayViewPage() {
 
         <button 
           onClick={() => setIsAddTradeOpen(true)}
-          className="flex items-center gap-2 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold px-4 py-2 rounded-xl text-xs shadow-md transition cursor-pointer"
+          className="flex items-center gap-2 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold px-4 py-2.5 rounded-xl text-xs shadow-md transition"
         >
           <Plus className="w-4 h-4" /> Add Trade
         </button>
       </div>
 
-      {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        
-        {/* MONTHLY NET P&L CARD WITH BALANCE BREAKDOWN */}
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
           <p className="text-xs font-semibold text-slate-400 mb-1">{monthNames[currentMonth]} Net P&L</p>
-          <div>
-            <p className={`text-2xl font-black ${monthlyNetPnL >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-              ${monthlyNetPnL.toFixed(2)}
-            </p>
-
-            {(monthlyWithdrawals > 0 || monthlyDeposits > 0) && (
-              <div className="text-[11px] font-bold mt-1 flex items-center gap-1">
-                <span className="text-slate-400">Bal:</span>
-                <span className={netBalanceAfterAdjustments >= 0 ? "text-emerald-600/80 font-mono" : "text-rose-600/80 font-mono"}>
-                  ${netBalanceAfterAdjustments.toFixed(2)}
+          <p className={`text-2xl font-black ${monthlyNetPnL >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+            ${monthlyNetPnL.toFixed(2)}
+          </p>
+          {(monthlyWithdrawals > 0 || monthlyDeposits > 0) && (
+            <div className="text-[11px] font-bold mt-1 flex items-center gap-1">
+              <span className="text-slate-400">Bal:</span>
+              <span className={netBalanceAfterAdjustments >= 0 ? "text-emerald-600/80 font-mono" : "text-rose-600/80 font-mono"}>
+                ${netBalanceAfterAdjustments.toFixed(2)}
+              </span>
+              {monthlyWithdrawals > 0 && (
+                <span className="text-rose-500/80 text-[10px] font-semibold flex items-center">
+                  <ArrowDownRight className="w-3 h-3" />-${monthlyWithdrawals.toFixed(2)}
                 </span>
-                {monthlyWithdrawals > 0 && (
-                  <span className="text-rose-500/80 text-[10px] font-semibold flex items-center">
-                    <ArrowDownRight className="w-3 h-3" />-${monthlyWithdrawals.toFixed(2)}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
           <p className="text-xs font-semibold text-slate-400 mb-1">Win Rate</p>
           <p className="text-2xl font-black text-slate-900">{monthlyWinRate}%</p>
         </div>
 
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
           <p className="text-xs font-semibold text-slate-400 mb-1">Best Trading Day</p>
           <p className="text-2xl font-black text-emerald-500">${bestDayPnL.toFixed(2)}</p>
         </div>
 
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
           <p className="text-xs font-semibold text-slate-400 mb-1">Green Days</p>
           <p className="text-2xl font-black text-emerald-500">{greenDaysCount}</p>
         </div>
       </div>
 
-      {/* Main Content */}
       <div className="grid grid-cols-12 gap-6 items-start">
-
-        {/* LEFT CALENDAR & WEEKLY COLUMN (8 cols) */}
         <div className="col-span-12 lg:col-span-8 bg-white border border-slate-200/80 rounded-3xl p-6 shadow-sm space-y-6">
-          
-          {/* Calendar Header Controls */}
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
             <h2 className="text-lg font-extrabold text-slate-900">
               {monthNames[currentMonth]} {currentYear}
             </h2>
 
             <div className="flex items-center gap-3">
-              
-              {/* Checkable Metric Selector Dropdown */}
               <div className="relative">
                 <button 
                   onClick={() => { setShowCalendarMetricMenu(!showCalendarMetricMenu); setShowWeeklyMetricMenu(false); }}
-                  className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
                 >
                   <span className="text-slate-400 font-medium">Metric:</span>
                   <span className="text-[#ec3044] font-black">
-                    {Object.entries(calendarDisplayMetrics).filter(([_, v]) => v).map(([k]) => k === '$' ? '$ (Dollars)' : k === 'Points' ? 'Points' : k === 'Ticks' ? 'Ticks' : k === 'R' ? 'R-Multiple' : 'Win %').join(', ') || 'Select'}
+                    {Object.entries(calendarDisplayMetrics).filter(([_, v]) => v).map(([k]) => k === '$' ? '$' : k).join(', ') || 'Select'}
                   </span>
                   <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
                 </button>
@@ -446,42 +412,36 @@ export default function DayViewPage() {
                 )}
               </div>
 
-              {/* Weekdays Only / All Days Toggle */}
               <div className="bg-slate-100 p-1 rounded-xl flex text-xs font-bold">
                 <button
                   onClick={() => setShowWeekends(false)}
-                  className={`px-3 py-1 rounded-lg transition cursor-pointer ${!showWeekends ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                  className={`px-3 py-1 rounded-lg transition ${!showWeekends ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
                 >
                   Weekdays
                 </button>
                 <button
                   onClick={() => setShowWeekends(true)}
-                  className={`px-3 py-1 rounded-lg transition cursor-pointer ${showWeekends ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                  className={`px-3 py-1 rounded-lg transition ${showWeekends ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
                 >
                   All Days
                 </button>
               </div>
 
-              {/* Month Navigation */}
               <div className="flex items-center gap-1.5">
-                <button onClick={prevMonth} className="p-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-600 cursor-pointer">
+                <button onClick={prevMonth} className="p-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-600">
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <button onClick={() => setCurrentDate(new Date())} className="px-3 py-1.5 border border-slate-200 rounded-xl hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer">
+                <button onClick={() => setCurrentDate(new Date())} className="px-3 py-1.5 border border-slate-200 rounded-xl hover:bg-slate-50 text-xs font-bold text-slate-700">
                   Today
                 </button>
-                <button onClick={nextMonth} className="p-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-600 cursor-pointer">
+                <button onClick={nextMonth} className="p-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-600">
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
-
             </div>
           </div>
 
-          {/* UNIFIED GRID FOR DAYS + WEEKLY P&L COLUMN */}
           <div>
-            
-            {/* Days & Weekly Header Row */}
             <div className={`grid ${gridColsClass} gap-2 text-center text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 items-center`}>
               {showWeekends && <div>Sun</div>}
               <div>Mon</div>
@@ -496,7 +456,7 @@ export default function DayViewPage() {
                 <div className="relative">
                   <button 
                     onClick={() => { setShowWeeklyMetricMenu(!showWeeklyMetricMenu); setShowCalendarMetricMenu(false); }}
-                    className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                    className="p-0.5 text-slate-400 hover:text-slate-700 rounded"
                     title="Customize Weekly Display"
                   >
                     <SlidersHorizontal className="w-3 h-3" />
@@ -522,16 +482,10 @@ export default function DayViewPage() {
               </div>
             </div>
 
-            {/* Weeks Rows Grid */}
             <div className="space-y-2">
               {weeksList.map((week, weekIdx) => {
                 const weekDays = week.filter(Boolean) as typeof activeDaysInMonth;
-                const weekTradeList: typeof allTrades = [];
-                weekDays.forEach(d => {
-                  if (tradesByDate[d.dateStr]) {
-                    weekTradeList.push(...tradesByDate[d.dateStr]);
-                  }
-                });
+                const weekTradeList = weekDays.flatMap(d => tradesByDate[d.dateStr] || []);
 
                 const weekPnL = weekTradeList.reduce((acc, t) => acc + (t.netPnL || 0), 0);
                 const weekPts = weekTradeList.reduce((acc, t) => acc + (t.points || 0), 0);
@@ -613,7 +567,6 @@ export default function DayViewPage() {
                       );
                     })}
 
-                    {/* WEEK P&L CELL */}
                     <div className="h-24 p-2.5 ml-3 bg-slate-50 border border-slate-200/80 rounded-2xl shadow-xs flex flex-col justify-between">
                       <span className="text-[10px] font-bold text-slate-400 block">Wk {weekIdx + 1}</span>
                       
@@ -649,19 +602,14 @@ export default function DayViewPage() {
                         </div>
                       )}
                     </div>
-
                   </div>
                 );
               })}
             </div>
-
           </div>
-
         </div>
 
-        {/* RIGHT: SELECTED DAY BREAKDOWN (4 cols) */}
         <div className="col-span-12 lg:col-span-4 bg-white border border-slate-200/80 rounded-3xl p-6 shadow-sm space-y-5">
-          
           <div className="border-b border-slate-100 pb-4 flex justify-between items-start">
             <div>
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Selected Day</span>
@@ -683,7 +631,6 @@ export default function DayViewPage() {
             </div>
           </div>
 
-          {/* Executed Trades */}
           <div className="space-y-3">
             <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Trades Executed</h4>
             
@@ -723,13 +670,12 @@ export default function DayViewPage() {
             )}
           </div>
 
-          {/* PERSISTED DAILY JOURNAL NOTE */}
           <div className="space-y-3 pt-3 border-t border-slate-100">
             <div className="flex justify-between items-center">
               <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Daily Journal Note</h4>
               <button 
                 onClick={() => setIsEditingJournal(!isEditingJournal)} 
-                className="text-xs font-bold text-[#ec3044] hover:underline flex items-center gap-1 cursor-pointer"
+                className="text-xs font-bold text-[#ec3044] hover:underline flex items-center gap-1"
               >
                 <Edit3 className="w-3 h-3" /> {isEditingJournal ? 'Cancel' : 'Edit'}
               </button>
@@ -746,7 +692,7 @@ export default function DayViewPage() {
                 />
                 <button 
                   onClick={handleSaveJournalNote} 
-                  className="w-full py-2 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold rounded-xl text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-1.5"
+                  className="w-full py-2.5 bg-[#ec3044] hover:bg-[#d4283b] text-white font-bold rounded-xl text-xs shadow-md transition flex items-center justify-center gap-1.5"
                 >
                   <Check className="w-3.5 h-3.5" /> Save Journal Note
                 </button>
@@ -761,14 +707,10 @@ export default function DayViewPage() {
               </div>
             )}
           </div>
-
         </div>
-
       </div>
 
-      {/* Global Add Trade Modal */}
       <AddTradeModal isOpen={isAddTradeOpen} onClose={() => { setIsAddTradeOpen(false); fetchCloudData(); }} />
-
     </div>
   );
 }
